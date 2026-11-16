@@ -8,6 +8,13 @@
       "when": 1794811981849,
       "tag": "0000_tiny_the_stranger",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1794815033498,
+      "tag": "0001_wakeful_sharon_carter",
+      "breakpoints": true
     }
   ]
 }
