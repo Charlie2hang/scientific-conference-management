@@ -15,6 +15,13 @@
       "when": 1794815033498,
       "tag": "0001_wakeful_sharon_carter",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794894192908,
+      "tag": "0002_natural_omega_flight",
+      "breakpoints": true
     }
   ]
 }

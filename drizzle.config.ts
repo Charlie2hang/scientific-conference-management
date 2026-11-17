@@ -10,6 +10,7 @@ export default defineConfig({
   schema: [
   "./src/db/auth-schema.ts",
   "./src/db/submission-schema.ts",
+  "./src/db/paper-file-schema.ts",
   ],
   out: "./drizzle",
   dialect: "postgresql",
