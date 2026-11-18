@@ -1,9 +1,11 @@
 
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
+
 import * as authSchema from "./auth-schema";
 import * as submissionSchema from "./submission-schema";
 import * as paperFileSchema from "./paper-file-schema";
+import * as annotationSchema from "./annotation-schema";
 
 const connectionString = process.env.DATABASE_URL;
 
@@ -18,8 +20,9 @@ export const pool = new Pool({
 export const db = drizzle({
   client: pool,
   schema: {
-  ...authSchema,
-  ...submissionSchema,
-  ...paperFileSchema,
+    ...authSchema,
+    ...submissionSchema,
+    ...paperFileSchema,
+    ...annotationSchema,
   },
 });
