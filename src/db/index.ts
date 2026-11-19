@@ -6,6 +6,9 @@ import * as authSchema from "./auth-schema";
 import * as submissionSchema from "./submission-schema";
 import * as paperFileSchema from "./paper-file-schema";
 import * as annotationSchema from "./annotation-schema";
+import * as reviewAssignmentSchema from "./review-assignment-schema";
+import * as reviewSchema from "./review-schema";
+import * as chairDecisionSchema from "./chair-decision-schema";
 
 const connectionString = process.env.DATABASE_URL;
 
@@ -24,5 +27,8 @@ export const db = drizzle({
     ...submissionSchema,
     ...paperFileSchema,
     ...annotationSchema,
+    ...reviewAssignmentSchema,
+    ...reviewSchema,
+    ...chairDecisionSchema,
   },
 });

@@ -12,10 +12,12 @@ export default defineConfig({
     "./src/db/submission-schema.ts",
     "./src/db/paper-file-schema.ts",
     "./src/db/annotation-schema.ts",
+    "./src/db/review-assignment-schema.ts",
+    "./src/db/review-schema.ts",
+    "./src/db/chair-decision-schema.ts",
   ],
 
   out: "./drizzle",
-
   dialect: "postgresql",
 
   dbCredentials: {
