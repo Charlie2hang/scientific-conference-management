@@ -11,6 +11,7 @@ import { submissions } from "@/db/submission-schema";
 
 import { createDraft } from "./actions";
 import LogoutButton from "./logout-button";
+import DeleteDraftButton from "./delete-draft-button";
 
 // --------------------------------------------------
 // Author Dashboard
@@ -66,7 +67,6 @@ async function AuthorDashboardContent() {
   return (
     <main className="min-h-screen bg-gray-50 px-4 py-8 text-gray-900">
       <div className="mx-auto max-w-4xl">
-
         {/* Dashboard header */}
         <header className="rounded-lg border bg-white p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
@@ -111,7 +111,6 @@ async function AuthorDashboardContent() {
               <p className="text-xs text-gray-500">
                 Total
               </p>
-
               <p className="mt-2 text-2xl font-bold">
                 {totalSubmissions}
               </p>
@@ -121,7 +120,6 @@ async function AuthorDashboardContent() {
               <p className="text-xs text-gray-500">
                 Draft
               </p>
-
               <p className="mt-2 text-2xl font-bold">
                 {draftCount}
               </p>
@@ -131,7 +129,6 @@ async function AuthorDashboardContent() {
               <p className="text-xs text-gray-500">
                 Accepted
               </p>
-
               <p className="mt-2 text-2xl font-bold">
                 {acceptedCount}
               </p>
@@ -141,7 +138,6 @@ async function AuthorDashboardContent() {
               <p className="text-xs text-gray-500">
                 Rejected
               </p>
-
               <p className="mt-2 text-2xl font-bold">
                 {rejectedCount}
               </p>
@@ -164,7 +160,7 @@ async function AuthorDashboardContent() {
             action={createDraft}
             className="mt-6 space-y-5"
           >
-            {/* Paper title */}
+            {/* Paper Title */}
             <div>
               <label
                 htmlFor="title"
@@ -231,7 +227,7 @@ async function AuthorDashboardContent() {
           </form>
         </section>
 
-        {/* Author's own submissions */}
+        {/* My Submissions */}
         <section className="mt-8 rounded-lg border bg-white p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-xl font-bold">
@@ -268,8 +264,6 @@ async function AuthorDashboardContent() {
                 const hasPdf =
                   submission.currentVersion > 0;
 
-                // Final Chair Decision is available
-                // only for accepted/rejected papers.
                 const hasFinalDecision =
                   submission.status === "ACCEPTED" ||
                   submission.status === "REJECTED";
@@ -279,7 +273,7 @@ async function AuthorDashboardContent() {
                     key={submission.id}
                     className="rounded-lg border border-gray-200 p-5"
                   >
-                    {/* Submission title and status */}
+                    {/* Title and Status */}
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <h3 className="text-lg font-semibold">
                         {submission.title.trim() ||
@@ -336,20 +330,27 @@ async function AuthorDashboardContent() {
                       </p>
                     </div>
 
-                    {/* Submission actions */}
-                    <div className="mt-5 flex flex-wrap gap-3">
-
-                      {/* Draft editing */}
+                    {/* Action buttons */}
+                    <div className="mt-5 flex flex-wrap items-start gap-3">
+                      {/* Draft-only actions */}
                       {isDraft && (
-                        <Link
-                          href={`/dashboard/submissions/${submission.id}/edit`}
-                          className="inline-block rounded-md border border-gray-300 px-4 py-2 text-sm font-medium text-gray-800 hover:bg-gray-50"
-                        >
-                          Edit Draft
-                        </Link>
+                        <>
+                          <Link
+                            href={`/dashboard/submissions/${submission.id}/edit`}
+                            className="inline-block rounded-md border border-gray-300 px-4 py-2 text-sm font-medium text-gray-800 hover:bg-gray-50"
+                          >
+                            Edit Draft
+                          </Link>
+
+                          {/* NEW: Delete Draft */}
+                          <DeleteDraftButton
+                            submissionId={submission.id}
+                            title={submission.title}
+                          />
+                        </>
                       )}
 
-                      {/* Read uploaded PDF */}
+                      {/* Read PDF */}
                       {hasPdf && (
                         <Link
                           href={`/dashboard/submissions/${submission.id}/reader`}
@@ -359,7 +360,7 @@ async function AuthorDashboardContent() {
                         </Link>
                       )}
 
-                      {/* New: View final Chair Decision */}
+                      {/* Final Chair Decision */}
                       {hasFinalDecision && (
                         <Link
                           href={`/dashboard/submissions/${submission.id}/decision`}
@@ -386,7 +387,7 @@ async function AuthorDashboardContent() {
 }
 
 // --------------------------------------------------
-// Page with Suspense boundary for Next.js 16.
+// Next.js 16 Suspense boundary
 // --------------------------------------------------
 
 export default function AuthorDashboardPage() {
