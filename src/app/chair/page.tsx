@@ -1,4 +1,5 @@
 
+import LogoutButton from "@/app/dashboard/logout-button";
 import { Suspense } from "react";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
@@ -75,9 +76,14 @@ async function ChairDashboardContent() {
 
         {/* Chair profile */}
         <header className="rounded-xl border border-gray-200 bg-white p-8 shadow-sm">
-          <h1 className="text-3xl font-bold">
-            Chair Dashboard
-          </h1>
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <h1 className="text-3xl font-bold">
+              Chair Dashboard
+            </h1>
+
+            <LogoutButton />
+          </div>
+
 
           <p className="mt-2 text-gray-600">
             Scientific Conference Management System

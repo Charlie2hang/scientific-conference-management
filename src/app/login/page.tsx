@@ -30,7 +30,7 @@ export default function LoginPage() {
         return;
       }
 
-      router.replace("/dashboard");
+      router.push("/home");
       router.refresh();
     } catch {
       setError("An unexpected error occurred.");
