@@ -4,6 +4,19 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
+import { Button } from "@/components/ui/button";
+
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+
 type DeleteResponse = {
   ok?: boolean;
   error?: string;
@@ -20,26 +33,29 @@ export default function DeleteDraftButton({
 }) {
   const router = useRouter();
 
+  const [open, setOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
 
-  async function handleDelete() {
+  const displayTitle =
+    title.trim() || "Untitled Draft";
+
+  // Prevent closing the dialog during deletion.
+  function handleOpenChange(nextOpen: boolean) {
     if (deleting) {
       return;
     }
 
-    const displayTitle =
-      title.trim() || "Untitled Draft";
+    setOpen(nextOpen);
 
-    const confirmed = window.confirm(
-      `Delete this Draft?\n\n` +
-        `${displayTitle}\n\n` +
-        "This will permanently delete the draft, " +
-        "its uploaded PDF, and its saved annotations.\n\n" +
-        "This action cannot be undone."
-    );
+    if (nextOpen) {
+      setError("");
+    }
+  }
 
-    if (!confirmed) {
+  // Delete the draft after confirmation.
+  async function handleDelete() {
+    if (deleting) {
       return;
     }
 
@@ -55,8 +71,16 @@ export default function DeleteDraftButton({
         }
       );
 
-      const data =
-        (await response.json()) as DeleteResponse;
+      let data: DeleteResponse;
+
+      try {
+        data =
+          (await response.json()) as DeleteResponse;
+      } catch {
+        throw new Error(
+          `Unexpected server response: HTTP ${response.status}`
+        );
+      }
 
       if (!response.ok || data.ok !== true) {
         throw new Error(
@@ -64,16 +88,18 @@ export default function DeleteDraftButton({
         );
       }
 
-      if (
-        data.storageCleanup === "incomplete"
-      ) {
+      // Report incomplete S3 cleanup.
+      if (data.storageCleanup === "incomplete") {
         window.alert(
           data.warning ||
-            "The draft was deleted, but S3 cleanup needs attention."
+            "Draft deleted, but S3 cleanup requires attention."
         );
       }
 
-      // Reload the submission list.
+      // Close after successful deletion.
+      setOpen(false);
+
+      // Refresh Author Dashboard.
       router.refresh();
     } catch (caught) {
       setError(
@@ -87,26 +113,91 @@ export default function DeleteDraftButton({
   }
 
   return (
-    <div className="flex flex-col gap-2">
-      <button
-        type="button"
-        onClick={() => void handleDelete()}
-        disabled={deleting}
-        className="rounded-md border border-red-300 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
-      >
-        {deleting
-          ? "Deleting..."
-          : "Delete Draft"}
-      </button>
-
-      {error && (
-        <p
-          role="alert"
-          className="max-w-sm text-xs text-red-700"
+    <AlertDialog
+      open={open}
+      onOpenChange={handleOpenChange}
+    >
+      {/* Delete Draft button */}
+      <AlertDialogTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={deleting}
+          className="
+            h-[38px]
+            min-h-0
+            rounded-md
+            border
+            border-red-300
+            px-4
+            py-2
+            text-sm
+            font-medium
+            leading-5
+            text-red-700
+            shadow-none
+            hover:bg-red-50
+            hover:text-red-800
+            disabled:opacity-50
+          "
         >
-          {error}
-        </p>
-      )}
-    </div>
+          Delete Draft
+        </Button>
+      </AlertDialogTrigger>
+
+      {/* Confirmation dialog */}
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            Delete this Draft?
+          </AlertDialogTitle>
+
+          <AlertDialogDescription>
+            You are about to permanently delete:
+
+            <span className="mt-3 block break-words font-semibold text-foreground">
+              {displayTitle}
+            </span>
+
+            <span className="mt-3 block">
+              This will remove the submission Draft,
+              its uploaded PDF, and its saved
+              annotations.
+            </span>
+
+            <span className="mt-3 block font-medium text-red-700">
+              This action cannot be undone.
+            </span>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+
+        {/* Error messages */}
+        {error && (
+          <p
+            role="alert"
+            className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+          >
+            {error}
+          </p>
+        )}
+
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={deleting}>
+            Cancel
+          </AlertDialogCancel>
+
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={deleting}
+            onClick={() => void handleDelete()}
+          >
+            {deleting
+              ? "Deleting..."
+              : "Yes, Delete Draft"}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }

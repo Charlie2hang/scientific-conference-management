@@ -22,6 +22,9 @@ type DecisionInput = {
 const UUID_PATTERN =
   /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
+const MIN_REVIEWERS = 2;
+const MAX_REVIEWERS = 20;
+
 const MAX_BODY_BYTES = 32 * 1024;
 const MAX_TEXT_LENGTH = 6000;
 
@@ -31,8 +34,13 @@ class ApiError extends Error {
     message: string
   ) {
     super(message);
+    this.name = "ApiError";
   }
 }
+
+// --------------------------------------------------
+// Response helpers
+// --------------------------------------------------
 
 function jsonResponse(
   data: unknown,
@@ -54,7 +62,10 @@ function errorResponse(error: unknown): Response {
     );
   }
 
-  console.error("Chair Decision API failed:", error);
+  console.error(
+    "Chair Decision API failed:",
+    error
+  );
 
   return jsonResponse(
     { error: "Failed to save Chair Decision." },
@@ -63,7 +74,7 @@ function errorResponse(error: unknown): Response {
 }
 
 // --------------------------------------------------
-// Check same-origin requests.
+// Same-origin protection
 // --------------------------------------------------
 
 function hasValidOrigin(request: Request): boolean {
@@ -78,7 +89,7 @@ function hasValidOrigin(request: Request): boolean {
 }
 
 // --------------------------------------------------
-// Validate the Chair Decision form.
+// Validate the submitted decision
 // --------------------------------------------------
 
 function validateDecision(
@@ -101,7 +112,9 @@ function validateDecision(
     return null;
   }
 
-  if (typeof data.feedbackToAuthor !== "string") {
+  if (
+    typeof data.feedbackToAuthor !== "string"
+  ) {
     return null;
   }
 
@@ -127,7 +140,9 @@ function validateDecision(
       ? data.confidentialNotes.trim()
       : "";
 
-  if (confidentialNotes.length > MAX_TEXT_LENGTH) {
+  if (
+    confidentialNotes.length > MAX_TEXT_LENGTH
+  ) {
     return null;
   }
 
@@ -139,7 +154,7 @@ function validateDecision(
 }
 
 // --------------------------------------------------
-// Read a small JSON request.
+// Parse a small JSON body
 // --------------------------------------------------
 
 async function readRequestBody(
@@ -163,10 +178,10 @@ async function readRequestBody(
     }
   }
 
-  const text = await request.text();
+  const rawBody = await request.text();
 
   if (
-    new TextEncoder().encode(text).byteLength >
+    new TextEncoder().encode(rawBody).byteLength >
     MAX_BODY_BYTES
   ) {
     throw new ApiError(
@@ -176,14 +191,25 @@ async function readRequestBody(
   }
 
   try {
-    return JSON.parse(text) as unknown;
+    return JSON.parse(rawBody) as unknown;
   } catch {
-    throw new ApiError(400, "Invalid JSON.");
+    throw new ApiError(
+      400,
+      "Invalid JSON."
+    );
   }
 }
 
 // --------------------------------------------------
-// POST — Make a final Chair Decision.
+// POST - Final Chair Decision
+//
+// Supports between 2 and 20 assigned Reviewers.
+//
+// Every assigned Reviewer must have:
+// - Assignment status COMPLETED
+// - Formal Review status SUBMITTED
+//
+// Only then can Chair ACCEPT or REJECT.
 // --------------------------------------------------
 
 export async function POST(
@@ -191,7 +217,7 @@ export async function POST(
   context: RouteContext
 ) {
   try {
-    // 1. Protect against cross-origin requests.
+    // 1. Validate request origin.
     if (!hasValidOrigin(request)) {
       return jsonResponse(
         { error: "Invalid origin." },
@@ -199,7 +225,7 @@ export async function POST(
       );
     }
 
-    // 2. Authenticate the current user.
+    // 2. Authenticate user.
     const session = await auth.api.getSession({
       headers: request.headers,
     });
@@ -211,7 +237,7 @@ export async function POST(
       );
     }
 
-    // Only Chair accounts may decide.
+    // Only Chair accounts can make final decisions.
     if (session.user.role !== "CHAIR") {
       return jsonResponse(
         { error: "Forbidden." },
@@ -219,7 +245,7 @@ export async function POST(
       );
     }
 
-    // 3. Validate Submission ID.
+    // 3. Validate submission ID.
     const { id } = await context.params;
 
     if (!UUID_PATTERN.test(id)) {
@@ -229,8 +255,9 @@ export async function POST(
       );
     }
 
-    // 4. Validate request body.
+    // 4. Validate decision data.
     const rawBody = await readRequestBody(request);
+
     const input = validateDecision(rawBody);
 
     if (!input) {
@@ -240,205 +267,300 @@ export async function POST(
       );
     }
 
-    // 5. Perform all database changes atomically.
-    const result = await db.transaction(async (tx) => {
-      // Lock the paper to prevent concurrent
-      // or duplicate final decisions.
-      const [paper] = await tx
-        .select({
-          id: submissions.id,
-          status: submissions.status,
-          currentVersion: submissions.currentVersion,
-        })
-        .from(submissions)
-        .where(eq(submissions.id, id))
-        .for("update");
+    // 5. Save the decision and update the
+    // paper in ONE database transaction.
+    const result = await db.transaction(
+      async (tx) => {
+        // Lock this paper against concurrent
+        // or repeated Chair Decisions.
+        const [paper] = await tx
+          .select({
+            id: submissions.id,
+            status: submissions.status,
+            currentVersion:
+              submissions.currentVersion,
+          })
+          .from(submissions)
+          .where(eq(submissions.id, id))
+          .for("update");
 
-      if (!paper) {
-        throw new ApiError(
-          404,
-          "Submission not found."
-        );
-      }
+        if (!paper) {
+          throw new ApiError(
+            404,
+            "Submission not found."
+          );
+        }
 
-      // Chair may decide only after both reviews.
-      if (paper.status !== "REVIEWS_COMPLETED") {
-        throw new ApiError(
-          409,
-          "This paper is not ready for a Chair Decision."
-        );
-      }
+        // Reviewer recommendations do not
+        // automatically decide the paper.
+        //
+        // Chair can decide only after every
+        // assigned Reviewer has submitted.
+        if (
+          paper.status !== "REVIEWS_COMPLETED"
+        ) {
+          throw new ApiError(
+            409,
+            "This paper is not ready for a Chair Decision."
+          );
+        }
 
-      // 6. Resolve the exact current PDF version.
-      const [currentPdf] = await tx
-        .select({
-          id: paperFiles.id,
-        })
-        .from(paperFiles)
-        .where(
-          and(
-            eq(paperFiles.submissionId, paper.id),
-            eq(
-              paperFiles.version,
-              paper.currentVersion
+        // 6. Find the exact current PDF version.
+        const [currentPdf] = await tx
+          .select({
+            id: paperFiles.id,
+          })
+          .from(paperFiles)
+          .where(
+            and(
+              eq(
+                paperFiles.submissionId,
+                paper.id
+              ),
+              eq(
+                paperFiles.version,
+                paper.currentVersion
+              )
             )
           )
-        )
-        .limit(1);
+          .limit(1);
 
-      if (!currentPdf) {
-        throw new ApiError(
-          409,
-          "Current PDF version not found."
-        );
-      }
+        if (!currentPdf) {
+          throw new ApiError(
+            409,
+            "Current PDF version not found."
+          );
+        }
 
-      // 7. Verify exactly two assignments,
-      // both belonging to this PDF version.
-      const assignments = await tx
-        .select({
-          id: reviewAssignments.id,
-          slot: reviewAssignments.slot,
-          reviewerId: reviewAssignments.reviewerId,
-          status: reviewAssignments.status,
-        })
-        .from(reviewAssignments)
-        .where(
-          eq(
-            reviewAssignments.paperFileId,
-            currentPdf.id
-          )
-        );
-
-      const validAssignments =
-        assignments.length === 2 &&
-        assignments.some((item) => item.slot === 1) &&
-        assignments.some((item) => item.slot === 2) &&
-        assignments[0].reviewerId !==
-          assignments[1].reviewerId &&
-        assignments.every(
-          (item) => item.status === "COMPLETED"
-        );
-
-      if (!validAssignments) {
-        throw new ApiError(
-          409,
-          "Both reviewer assignments must be completed."
-        );
-      }
-
-      // 8. Confirm both formal Reviews
-      // are actually SUBMITTED.
-      const reviewRows = await tx
-        .select({
-          assignmentId: reviews.reviewAssignmentId,
-          status: reviews.status,
-        })
-        .from(reviews)
-        .where(
-          inArray(
-            reviews.reviewAssignmentId,
-            assignments.map((item) => item.id)
-          )
-        );
-
-      const bothSubmitted =
-        reviewRows.length === 2 &&
-        reviewRows.every(
-          (item) => item.status === "SUBMITTED"
-        );
-
-      if (!bothSubmitted) {
-        throw new ApiError(
-          409,
-          "Both formal Reviews must be submitted."
-        );
-      }
-
-      // 9. Defend against duplicate decisions.
-      const [existingDecision] = await tx
-        .select({
-          id: chairDecisions.id,
-        })
-        .from(chairDecisions)
-        .where(
-          eq(chairDecisions.submissionId, paper.id)
-        )
-        .limit(1);
-
-      if (existingDecision) {
-        throw new ApiError(
-          409,
-          "A final Chair Decision already exists."
-        );
-      }
-
-      const now = new Date();
-
-      const nextPaperStatus =
-        input.decision === "ACCEPT"
-          ? "ACCEPTED"
-          : "REJECTED";
-
-      // 10. Save the permanent Chair Decision.
-      // Identity comes from the authenticated session,
-      // not from the browser request body.
-      const [savedDecision] = await tx
-        .insert(chairDecisions)
-        .values({
-          submissionId: paper.id,
-          paperFileId: currentPdf.id,
-          decidedById: session.user.id,
-          decision: input.decision,
-          feedbackToAuthor: input.feedbackToAuthor,
-          confidentialNotes: input.confidentialNotes,
-          decidedAt: now,
-        })
-        .returning({
-          id: chairDecisions.id,
-          decision: chairDecisions.decision,
-          decidedAt: chairDecisions.decidedAt,
-        });
-
-      // 11. Update paper status
-      // inside the SAME transaction.
-      const updatedPapers = await tx
-        .update(submissions)
-        .set({
-          status: nextPaperStatus,
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(submissions.id, paper.id),
+        // 7. Load ALL assignments belonging
+        // to the current PDF version.
+        const assignments = await tx
+          .select({
+            id: reviewAssignments.id,
+            slot: reviewAssignments.slot,
+            reviewerId:
+              reviewAssignments.reviewerId,
+            status: reviewAssignments.status,
+          })
+          .from(reviewAssignments)
+          .where(
             eq(
-              submissions.status,
-              "REVIEWS_COMPLETED"
+              reviewAssignments.paperFileId,
+              currentPdf.id
+            )
+          );
+
+        const totalReviewers = assignments.length;
+
+        // Require a valid number of reviewers.
+        if (
+          totalReviewers < MIN_REVIEWERS ||
+          totalReviewers > MAX_REVIEWERS
+        ) {
+          throw new ApiError(
+            409,
+            "Invalid number of Reviewer assignments."
+          );
+        }
+
+        // 8. Validate unique Reviewer identities.
+        const reviewerIds = assignments.map(
+          (assignment) => assignment.reviewerId
+        );
+
+        const uniqueReviewers =
+          new Set(reviewerIds).size ===
+          totalReviewers;
+
+        if (!uniqueReviewers) {
+          throw new ApiError(
+            409,
+            "Duplicate Reviewer assignments detected."
+          );
+        }
+
+        // 9. Validate consecutive positions:
+        // 1, 2, 3, ... N
+        const sortedSlots = assignments
+          .map((assignment) => assignment.slot)
+          .sort((a, b) => a - b);
+
+        const validSlots = sortedSlots.every(
+          (slot, index) => slot === index + 1
+        );
+
+        if (!validSlots) {
+          throw new ApiError(
+            409,
+            "Reviewer assignment positions are inconsistent."
+          );
+        }
+
+        // 10. Every Reviewer must have completed
+        // their own assignment.
+        const allAssignmentsCompleted =
+          assignments.every(
+            (assignment) =>
+              assignment.status === "COMPLETED"
+          );
+
+        if (!allAssignmentsCompleted) {
+          throw new ApiError(
+            409,
+            "All Reviewer assignments must be completed before a final decision."
+          );
+        }
+
+        // 11. Fetch every formal Review.
+        const assignmentIds = assignments.map(
+          (assignment) => assignment.id
+        );
+
+        const reviewRows = await tx
+          .select({
+            assignmentId:
+              reviews.reviewAssignmentId,
+            status: reviews.status,
+          })
+          .from(reviews)
+          .where(
+            inArray(
+              reviews.reviewAssignmentId,
+              assignmentIds
+            )
+          );
+
+        // All assignments must have exactly
+        // one formally submitted Review.
+        const assignmentIdSet =
+          new Set(assignmentIds);
+
+        const submittedAssignmentIds =
+          new Set(
+            reviewRows.map(
+              (review) => review.assignmentId
+            )
+          );
+
+        const allReviewsSubmitted =
+          reviewRows.length === totalReviewers &&
+          submittedAssignmentIds.size ===
+            totalReviewers &&
+          reviewRows.every(
+            (review) =>
+              review.status === "SUBMITTED" &&
+              assignmentIdSet.has(
+                review.assignmentId
+              )
+          );
+
+        if (!allReviewsSubmitted) {
+          throw new ApiError(
+            409,
+            "All formal Reviews must be submitted before a final decision."
+          );
+        }
+
+        // 12. Reject duplicate final decisions.
+        const [existingDecision] = await tx
+          .select({
+            id: chairDecisions.id,
+          })
+          .from(chairDecisions)
+          .where(
+            eq(
+              chairDecisions.submissionId,
+              paper.id
             )
           )
-        )
-        .returning({
-          id: submissions.id,
-          status: submissions.status,
-        });
+          .limit(1);
 
-      if (updatedPapers.length !== 1) {
-        throw new ApiError(
-          409,
-          "Paper status update conflict."
-        );
+        if (existingDecision) {
+          throw new ApiError(
+            409,
+            "A final Chair Decision already exists."
+          );
+        }
+
+        // 13. Determine the final paper status.
+        const now = new Date();
+
+        const nextPaperStatus =
+          input.decision === "ACCEPT"
+            ? "ACCEPTED"
+            : "REJECTED";
+
+        // 14. Save the permanent Chair Decision.
+        //
+        // Chair ID comes from the authenticated
+        // session, never from the browser body.
+        const [savedDecision] = await tx
+          .insert(chairDecisions)
+          .values({
+            submissionId: paper.id,
+            paperFileId: currentPdf.id,
+            decidedById: session.user.id,
+
+            decision: input.decision,
+
+            feedbackToAuthor:
+              input.feedbackToAuthor,
+
+            confidentialNotes:
+              input.confidentialNotes,
+
+            decidedAt: now,
+          })
+          .returning({
+            id: chairDecisions.id,
+            decision: chairDecisions.decision,
+            decidedAt: chairDecisions.decidedAt,
+          });
+
+        // 15. Update submission status
+        // in the SAME transaction.
+        const updatedPapers = await tx
+          .update(submissions)
+          .set({
+            status: nextPaperStatus,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(submissions.id, paper.id),
+              eq(
+                submissions.status,
+                "REVIEWS_COMPLETED"
+              )
+            )
+          )
+          .returning({
+            id: submissions.id,
+            status: submissions.status,
+          });
+
+        if (updatedPapers.length !== 1) {
+          throw new ApiError(
+            409,
+            "Paper status update conflict."
+          );
+        }
+
+        // 16. Return the final result.
+        return {
+          decisionId: savedDecision.id,
+          decision: savedDecision.decision,
+          paperStatus: updatedPapers[0].status,
+
+          totalReviewers,
+
+          decidedAt: savedDecision.decidedAt,
+        };
       }
+    );
 
-      return {
-        decisionId: savedDecision.id,
-        decision: savedDecision.decision,
-        paperStatus: updatedPapers[0].status,
-        decidedAt: savedDecision.decidedAt,
-      };
-    });
-
-    // Never return confidential Chair notes
-    // or other private data unnecessarily.
+    // Do not expose confidential Chair notes
+    // or any private Reviewer information.
     return jsonResponse({
       ok: true,
       ...result,

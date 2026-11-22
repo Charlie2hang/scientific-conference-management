@@ -1,0 +1,2 @@
+ALTER TABLE "review_assignments" DROP CONSTRAINT "review_assignments_slot_check";--> statement-breakpoint
+ALTER TABLE "review_assignments" ADD CONSTRAINT "review_assignments_slot_check" CHECK ("review_assignments"."slot" >= 1);

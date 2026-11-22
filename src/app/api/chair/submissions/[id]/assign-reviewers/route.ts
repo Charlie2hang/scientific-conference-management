@@ -13,13 +13,15 @@ type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
-type AssignmentInput = {
-  reviewer1Id: string;
-  reviewer2Id: string;
-};
-
 const UUID_PATTERN =
   /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+// A reasonable safety limit for one paper.
+// The minimum is 2; the maximum can be adjusted.
+const MIN_REVIEWERS = 2;
+const MAX_REVIEWERS = 20;
+
+const MAX_BODY_BYTES = 16 * 1024;
 
 class AssignmentError extends Error {
   constructor(
@@ -31,9 +33,34 @@ class AssignmentError extends Error {
   }
 }
 
-function validateInput(
+function jsonResponse(
+  data: unknown,
+  status = 200
+): Response {
+  return Response.json(data, {
+    status,
+    headers: {
+      "Cache-Control": "private, no-store",
+    },
+  });
+}
+
+// --------------------------------------------------
+// Validate Reviewer IDs.
+//
+// New format:
+// { reviewerIds: ["id1", "id2", "id3"] }
+//
+// Temporarily also support the original format:
+// { reviewer1Id: "id1", reviewer2Id: "id2" }
+//
+// This keeps the existing two-reviewer UI working
+// until we replace it with the new Combobox.
+// --------------------------------------------------
+
+function validateReviewerIds(
   value: unknown
-): AssignmentInput | null {
+): string[] | null {
   if (
     typeof value !== "object" ||
     value === null ||
@@ -44,340 +71,391 @@ function validateInput(
 
   const data = value as Record<string, unknown>;
 
+  let rawIds: unknown;
+
+  if ("reviewerIds" in data) {
+    rawIds = data.reviewerIds;
+  } else {
+    rawIds = [
+      data.reviewer1Id,
+      data.reviewer2Id,
+    ];
+  }
+
   if (
-    typeof data.reviewer1Id !== "string" ||
-    typeof data.reviewer2Id !== "string"
+    !Array.isArray(rawIds) ||
+    rawIds.length < MIN_REVIEWERS ||
+    rawIds.length > MAX_REVIEWERS
   ) {
     return null;
   }
 
-  const reviewer1Id = data.reviewer1Id.trim();
-  const reviewer2Id = data.reviewer2Id.trim();
-
+  // Every ID must be a nonempty string.
   if (
-    reviewer1Id.length === 0 ||
-    reviewer2Id.length === 0 ||
-    reviewer1Id.length > 255 ||
-    reviewer2Id.length > 255
+    !rawIds.every(
+      (id): id is string =>
+        typeof id === "string" &&
+        id.trim().length > 0 &&
+        id.trim().length <= 255
+    )
   ) {
     return null;
   }
 
-  if (reviewer1Id === reviewer2Id) {
+  const reviewerIds = rawIds.map(
+    (id: string) => id.trim()
+  );
+
+  // Reject duplicate Reviewers.
+  if (
+    new Set(reviewerIds).size !==
+    reviewerIds.length
+  ) {
     return null;
   }
 
-  return { reviewer1Id, reviewer2Id };
+  return reviewerIds;
 }
+
+// --------------------------------------------------
+// Read and validate a small JSON request.
+// --------------------------------------------------
+
+async function readRequestBody(
+  request: Request
+): Promise<unknown> {
+  const contentLength =
+    request.headers.get("content-length");
+
+  if (contentLength !== null) {
+    const length = Number(contentLength);
+
+    if (
+      !Number.isFinite(length) ||
+      length < 0 ||
+      length > MAX_BODY_BYTES
+    ) {
+      throw new AssignmentError(
+        413,
+        "Request body is too large."
+      );
+    }
+  }
+
+  const rawBody = await request.text();
+
+  if (
+    new TextEncoder().encode(rawBody).byteLength >
+    MAX_BODY_BYTES
+  ) {
+    throw new AssignmentError(
+      413,
+      "Request body is too large."
+    );
+  }
+
+  try {
+    return JSON.parse(rawBody) as unknown;
+  } catch {
+    throw new AssignmentError(
+      400,
+      "Invalid JSON."
+    );
+  }
+}
+
+// --------------------------------------------------
+// POST — Assign 2 or more Reviewers to a paper.
+// --------------------------------------------------
 
 export async function POST(
   request: Request,
   context: RouteContext
 ) {
-  // 1. Verify the request origin.
+  // 1. Same-origin protection.
   const expectedOrigin = new URL(
     process.env.BETTER_AUTH_URL ??
       "http://localhost:3000"
   ).origin;
 
-  if (request.headers.get("origin") !== expectedOrigin) {
-    return Response.json(
+  if (
+    request.headers.get("origin") !==
+    expectedOrigin
+  ) {
+    return jsonResponse(
       { error: "Invalid origin." },
-      { status: 403 }
+      403
     );
   }
 
-  // 2. Authenticate the user.
+  // 2. Authenticate the current user.
   const session = await auth.api.getSession({
     headers: request.headers,
   });
 
   if (!session) {
-    return Response.json(
+    return jsonResponse(
       { error: "Unauthorized." },
-      { status: 401 }
+      401
     );
   }
 
-  // Only a Chair can assign reviewers.
   if (session.user.role !== "CHAIR") {
-    return Response.json(
+    return jsonResponse(
       { error: "Forbidden." },
-      { status: 403 }
+      403
     );
   }
 
-  // 3. Validate the submission ID.
+  // 3. Validate Submission ID.
   const { id } = await context.params;
 
   if (!UUID_PATTERN.test(id)) {
-    return Response.json(
+    return jsonResponse(
       { error: "Submission not found." },
-      { status: 404 }
+      404
     );
   }
-
-  // 4. Validate the request body.
-  const contentLength = Number(
-    request.headers.get("content-length") ?? "0"
-  );
-
-  if (contentLength > 4096) {
-    return Response.json(
-      { error: "Request is too large." },
-      { status: 413 }
-    );
-  }
-
-  let body: unknown;
 
   try {
-    const bodyText = await request.text();
+    // 4. Validate requested Reviewers.
+    const body = await readRequestBody(request);
 
-    if (
-      new TextEncoder().encode(bodyText).byteLength >
-      4096
-    ) {
-      return Response.json(
-        { error: "Request is too large." },
-        { status: 413 }
+    const reviewerIds =
+      validateReviewerIds(body);
+
+    if (!reviewerIds) {
+      throw new AssignmentError(
+        400,
+        "Select between 2 and 20 different valid reviewers."
       );
     }
 
-    body = JSON.parse(bodyText);
-  } catch {
-    return Response.json(
-      { error: "Invalid JSON." },
-      { status: 400 }
-    );
-  }
+    // 5. Create all assignments atomically.
+    const result = await db.transaction(
+      async (tx) => {
+        // Lock the paper before checking its state.
+        // Concurrent assignment attempts will
+        // not create duplicate review rounds.
+        const [paper] = await tx
+          .select({
+            id: submissions.id,
+            authorId: submissions.authorId,
+            status: submissions.status,
+            currentVersion:
+              submissions.currentVersion,
+          })
+          .from(submissions)
+          .where(eq(submissions.id, id))
+          .for("update");
 
-  const input = validateInput(body);
+        if (!paper) {
+          throw new AssignmentError(
+            404,
+            "Submission not found."
+          );
+        }
 
-  if (!input) {
-    return Response.json(
-      {
-        error:
-          "Select two different valid reviewers.",
-      },
-      { status: 400 }
-    );
-  }
+        // Reviewers can only be assigned
+        // after formal submission.
+        if (paper.status !== "SUBMITTED") {
+          throw new AssignmentError(
+            409,
+            "This paper is not awaiting reviewer assignment."
+          );
+        }
 
-  const reviewerIds = [
-    input.reviewer1Id,
-    input.reviewer2Id,
-  ];
+        if (paper.currentVersion < 1) {
+          throw new AssignmentError(
+            422,
+            "The submission has no PDF version."
+          );
+        }
 
-  try {
-    // 5. Perform all changes in one transaction.
-    const result = await db.transaction(async (tx) => {
-      // Find the submission.
-      const [paper] = await tx
-        .select({
-          id: submissions.id,
-          authorId: submissions.authorId,
-          status: submissions.status,
-          currentVersion: submissions.currentVersion,
-        })
-        .from(submissions)
-        .where(eq(submissions.id, id))
-        .limit(1);
+        // The author must not review
+        // their own submission.
+        if (
+          reviewerIds.includes(paper.authorId)
+        ) {
+          throw new AssignmentError(
+            422,
+            "An author cannot review their own paper."
+          );
+        }
 
-      if (!paper) {
-        throw new AssignmentError(
-          404,
-          "Submission not found."
-        );
-      }
+        // 6. Verify every selected user exists
+        // and currently has the REVIEWER role.
+        const selectedUsers = await tx
+          .select({
+            id: user.id,
+            role: user.role,
+          })
+          .from(user)
+          .where(
+            inArray(user.id, reviewerIds)
+          );
 
-      // Only formally submitted papers can
-      // receive their initial reviewer assignments.
-      if (paper.status !== "SUBMITTED") {
-        throw new AssignmentError(
-          409,
-          "This paper is not awaiting assignment."
-        );
-      }
+        const allValidReviewers =
+          selectedUsers.length ===
+            reviewerIds.length &&
+          selectedUsers.every(
+            (item) => item.role === "REVIEWER"
+          );
 
-      if (paper.currentVersion < 1) {
-        throw new AssignmentError(
-          422,
-          "The submission has no PDF version."
-        );
-      }
+        if (!allValidReviewers) {
+          throw new AssignmentError(
+            422,
+            "All selected users must have the REVIEWER role."
+          );
+        }
 
-      // A reviewer cannot review their own paper.
-      if (reviewerIds.includes(paper.authorId)) {
-        throw new AssignmentError(
-          422,
-          "An author cannot review their own submission."
-        );
-      }
-
-      // Both selected users must exist and
-      // currently have the REVIEWER role.
-      const reviewers = await tx
-        .select({
-          id: user.id,
-          role: user.role,
-        })
-        .from(user)
-        .where(inArray(user.id, reviewerIds));
-
-      if (
-        reviewers.length !== 2 ||
-        reviewers.some(
-          (reviewer) => reviewer.role !== "REVIEWER"
-        )
-      ) {
-        throw new AssignmentError(
-          422,
-          "Both selected users must be reviewers."
-        );
-      }
-
-      // Find the exact current PDF version.
-      const [file] = await tx
-        .select({
-          id: paperFiles.id,
-          anonymityConfirmed:
-            paperFiles.anonymityConfirmed,
-          hasSelectableText:
-            paperFiles.hasSelectableText,
-        })
-        .from(paperFiles)
-        .where(
-          and(
-            eq(paperFiles.submissionId, paper.id),
-            eq(
-              paperFiles.version,
-              paper.currentVersion
+        // 7. Locate the current PDF version.
+        const [file] = await tx
+          .select({
+            id: paperFiles.id,
+            anonymityConfirmed:
+              paperFiles.anonymityConfirmed,
+            hasSelectableText:
+              paperFiles.hasSelectableText,
+          })
+          .from(paperFiles)
+          .where(
+            and(
+              eq(
+                paperFiles.submissionId,
+                paper.id
+              ),
+              eq(
+                paperFiles.version,
+                paper.currentVersion
+              )
             )
           )
-        )
-        .limit(1);
+          .limit(1);
 
-      if (
-        !file ||
-        !file.anonymityConfirmed ||
-        !file.hasSelectableText
-      ) {
-        throw new AssignmentError(
-          422,
-          "A validated anonymous PDF is required."
-        );
-      }
+        if (
+          !file ||
+          !file.anonymityConfirmed ||
+          !file.hasSelectableText
+        ) {
+          throw new AssignmentError(
+            422,
+            "A validated anonymous PDF is required."
+          );
+        }
 
-      // Prevent assigning a PDF that already
-      // has assignment records.
-      const [existing] = await tx
-        .select({
-          id: reviewAssignments.id,
-        })
-        .from(reviewAssignments)
-        .where(
-          eq(
-            reviewAssignments.paperFileId,
-            file.id
+        // 8. Prevent assigning the same PDF
+        // more than once.
+        const [existing] = await tx
+          .select({
+            id: reviewAssignments.id,
+          })
+          .from(reviewAssignments)
+          .where(
+            eq(
+              reviewAssignments.paperFileId,
+              file.id
+            )
           )
-        )
-        .limit(1);
+          .limit(1);
 
-      if (existing) {
-        throw new AssignmentError(
-          409,
-          "Reviewers have already been assigned."
-        );
-      }
+        if (existing) {
+          throw new AssignmentError(
+            409,
+            "Reviewers have already been assigned."
+          );
+        }
 
-      // Claim the submission by changing its
-      // status only if it is STILL SUBMITTED.
-      // This also protects against competing
-      // assignment requests.
-      const [updated] = await tx
-        .update(submissions)
-        .set({
-          status: "UNDER_REVIEW",
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(submissions.id, paper.id),
-            eq(submissions.status, "SUBMITTED")
+        // 9. Claim the paper for review.
+        const now = new Date();
+
+        const [updated] = await tx
+          .update(submissions)
+          .set({
+            status: "UNDER_REVIEW",
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(submissions.id, paper.id),
+              eq(
+                submissions.status,
+                "SUBMITTED"
+              )
+            )
           )
-        )
-        .returning({
-          id: submissions.id,
-          status: submissions.status,
-        });
+          .returning({
+            id: submissions.id,
+            status: submissions.status,
+          });
 
-      if (!updated) {
-        throw new AssignmentError(
-          409,
-          "The submission status has changed. Please refresh."
-        );
+        if (!updated) {
+          throw new AssignmentError(
+            409,
+            "The submission status has changed. Please refresh."
+          );
+        }
+
+        // 10. Insert all Reviewer assignments.
+        // Slots are assigned as 1, 2, 3, ... N.
+        const assignmentValues =
+          reviewerIds.map(
+            (reviewerId, index) => ({
+              paperFileId: file.id,
+              reviewerId,
+              assignedById: session.user.id,
+              slot: index + 1,
+              status: "ASSIGNED" as const,
+            })
+          );
+
+        const created = await tx
+          .insert(reviewAssignments)
+          .values(assignmentValues)
+          .returning({
+            id: reviewAssignments.id,
+            slot: reviewAssignments.slot,
+            reviewerId:
+              reviewAssignments.reviewerId,
+            status: reviewAssignments.status,
+          });
+
+        if (
+          created.length !== reviewerIds.length
+        ) {
+          throw new AssignmentError(
+            409,
+            "Not all reviewer assignments were created."
+          );
+        }
+
+        return {
+          submissionId: updated.id,
+          status: updated.status,
+          reviewerCount: created.length,
+          assignments: created.sort(
+            (a, b) => a.slot - b.slot
+          ),
+        };
       }
+    );
 
-      // Both assignments are inserted together.
-      const created = await tx
-        .insert(reviewAssignments)
-        .values([
-          {
-            paperFileId: file.id,
-            reviewerId: input.reviewer1Id,
-            assignedById: session.user.id,
-            slot: 1,
-            status: "ASSIGNED",
-          },
-          {
-            paperFileId: file.id,
-            reviewerId: input.reviewer2Id,
-            assignedById: session.user.id,
-            slot: 2,
-            status: "ASSIGNED",
-          },
-        ])
-        .returning({
-          id: reviewAssignments.id,
-          slot: reviewAssignments.slot,
-          reviewerId: reviewAssignments.reviewerId,
-          status: reviewAssignments.status,
-        });
-
-      if (created.length !== 2) {
-        throw new Error(
-          "Expected exactly two review assignments."
-        );
-      }
-
-      return {
-        submissionId: updated.id,
-        status: updated.status,
-        assignments: created,
-      };
-    });
-
-    // Only refresh after the transaction commits.
+    // 11. Refresh dashboards after commit.
     revalidatePath("/chair");
+    revalidatePath("/reviewer");
 
-    return Response.json(
+    return jsonResponse(
       {
         ok: true,
         ...result,
       },
-      {
-        status: 201,
-        headers: {
-          "Cache-Control": "private, no-store",
-        },
-      }
+      201
     );
   } catch (error) {
     if (error instanceof AssignmentError) {
-      return Response.json(
+      return jsonResponse(
         { error: error.message },
-        { status: error.status }
+        error.status
       );
     }
 
@@ -386,11 +464,11 @@ export async function POST(
       error
     );
 
-    return Response.json(
+    return jsonResponse(
       {
         error: "Failed to assign reviewers.",
       },
-      { status: 500 }
+      500
     );
   }
 }

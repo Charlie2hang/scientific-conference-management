@@ -1,4 +1,3 @@
-
 import { Suspense } from "react";
 import Link from "next/link";
 import { headers } from "next/headers";
@@ -7,7 +6,6 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 
 import { auth } from "@/lib/auth";
 import { db } from "@/db";
-
 import { user } from "@/db/auth-schema";
 import { submissions } from "@/db/submission-schema";
 import { paperFiles } from "@/db/paper-file-schema";
@@ -21,13 +19,12 @@ import ChairDecisionForm from "./chair-decision-form";
 const UUID_PATTERN =
   /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
+const MIN_REVIEWERS = 2;
+const MAX_REVIEWERS = 20;
+
 type PageProps = {
   params: Promise<{ id: string }>;
 };
-
-// --------------------------------------------------
-// Reusable score display.
-// --------------------------------------------------
 
 function ScoreDisplay({
   label,
@@ -37,21 +34,14 @@ function ScoreDisplay({
   value: number | null;
 }) {
   return (
-    <div className="rounded-lg border bg-gray-50 p-4">
-      <p className="text-sm text-gray-600">
-        {label}
-      </p>
-
+    <div className="rounded-lg border border-gray-200 bg-gray-50 p-4">
+      <p className="text-sm text-gray-600">{label}</p>
       <p className="mt-2 text-2xl font-bold">
         {value === null ? "—" : `${value} / 5`}
       </p>
     </div>
   );
 }
-
-// --------------------------------------------------
-// Reusable review comment display.
-// --------------------------------------------------
 
 function ReviewText({
   title,
@@ -62,50 +52,28 @@ function ReviewText({
 }) {
   return (
     <div>
-      <h3 className="text-sm font-semibold">
-        {title}
-      </h3>
-
-      <div className="mt-2 whitespace-pre-wrap rounded-md border bg-gray-50 p-4 text-sm text-gray-800">
+      <h3 className="text-sm font-semibold">{title}</h3>
+      <div className="mt-2 whitespace-pre-wrap rounded-md border border-gray-200 bg-gray-50 p-4 text-sm text-gray-800">
         {content?.trim() || "No comments provided."}
       </div>
     </div>
   );
 }
 
-// --------------------------------------------------
-// Chair-only Review Details page.
-// --------------------------------------------------
-
-async function ChairReviewsContent({
-  params,
-}: PageProps) {
-  // ----------------------------------------------
-  // 1. Authenticate the Chair.
-  // ----------------------------------------------
-
+async function ChairReviewsContent({ params }: PageProps) {
+  // Only an authenticated Chair can see reviewer identities,
+  // submitted reviews, confidential feedback and highlights.
   const session = await auth.api.getSession({
     headers: await headers(),
   });
 
-  if (!session) {
-    redirect("/login");
-  }
-
-  if (session.user.role !== "CHAIR") {
-    notFound();
-  }
+  if (!session) redirect("/login");
+  if (session.user.role !== "CHAIR") notFound();
 
   const { id } = await params;
+  if (!UUID_PATTERN.test(id)) notFound();
 
-  if (!UUID_PATTERN.test(id)) {
-    notFound();
-  }
-
-  // ----------------------------------------------
-  // 2. Load submission and current PDF.
-  // ----------------------------------------------
-
+  // Always work with the paper's CURRENT PDF version.
   const [paper] = await db
     .select({
       submissionId: submissions.id,
@@ -119,25 +87,15 @@ async function ChairReviewsContent({
     .innerJoin(
       paperFiles,
       and(
-        eq(
-          paperFiles.submissionId,
-          submissions.id
-        ),
-        eq(
-          paperFiles.version,
-          submissions.currentVersion
-        )
+        eq(paperFiles.submissionId, submissions.id),
+        eq(paperFiles.version, submissions.currentVersion)
       )
     )
     .where(eq(submissions.id, id))
     .limit(1);
 
-  if (!paper) {
-    notFound();
-  }
+  if (!paper) notFound();
 
-  // No review details for papers that have
-  // not entered the review process.
   if (
     paper.status === "DRAFT" ||
     paper.status === "SUBMITTED" ||
@@ -146,218 +104,182 @@ async function ChairReviewsContent({
     notFound();
   }
 
-  // ----------------------------------------------
-  // 3. Load reviewer assignments and reviews.
-  // ----------------------------------------------
-
-  // Only SUBMITTED review contents are joined.
-  // Draft review contents remain private.
-
+  // LEFT JOIN only SUBMITTED reviews. Draft review content
+  // is intentionally not disclosed on this Chair page.
   const assignmentRows = await db
     .select({
       assignmentId: reviewAssignments.id,
       slot: reviewAssignments.slot,
+      reviewerId: reviewAssignments.reviewerId,
       assignmentStatus: reviewAssignments.status,
-
       reviewerName: user.name,
       reviewerEmail: user.email,
-
       reviewId: reviews.id,
       reviewStatus: reviews.status,
-
       originalityScore: reviews.originalityScore,
-
-      technicalQualityScore:
-        reviews.technicalQualityScore,
-
+      technicalQualityScore: reviews.technicalQualityScore,
       clarityScore: reviews.clarityScore,
-
       overallComments: reviews.overallComments,
-
       feedbackToAuthor: reviews.feedbackToAuthor,
-
-      confidentialCommentsToChair:
-        reviews.confidentialCommentsToChair,
-
+      confidentialCommentsToChair: reviews.confidentialCommentsToChair,
       recommendation: reviews.recommendation,
-
       submittedAt: reviews.submittedAt,
     })
     .from(reviewAssignments)
-    .innerJoin(
-      user,
-      eq(reviewAssignments.reviewerId, user.id)
-    )
+    .innerJoin(user, eq(reviewAssignments.reviewerId, user.id))
     .leftJoin(
       reviews,
       and(
-        eq(
-          reviews.reviewAssignmentId,
-          reviewAssignments.id
-        ),
+        eq(reviews.reviewAssignmentId, reviewAssignments.id),
         eq(reviews.status, "SUBMITTED")
       )
     )
-    .where(
-      eq(
-        reviewAssignments.paperFileId,
-        paper.paperFileId
-      )
-    )
+    .where(eq(reviewAssignments.paperFileId, paper.paperFileId))
     .orderBy(asc(reviewAssignments.slot));
 
-  // ----------------------------------------------
-  // 4. Load annotations for submitted Reviews.
-  // ----------------------------------------------
+  const totalReviewers = assignmentRows.length;
+  const submittedCount = assignmentRows.filter(
+    (row) =>
+      row.reviewStatus === "SUBMITTED" &&
+      row.assignmentStatus === "COMPLETED"
+  ).length;
+
+  const remainingCount = Math.max(0, totalReviewers - submittedCount);
+  const progressPercent =
+    totalReviewers > 0
+      ? Math.round((submittedCount / totalReviewers) * 100)
+      : 0;
 
   const submittedAssignmentIds = assignmentRows
     .filter(
-      (row) => row.reviewStatus === "SUBMITTED"
+      (row) =>
+        row.reviewStatus === "SUBMITTED" &&
+        row.assignmentStatus === "COMPLETED"
     )
     .map((row) => row.assignmentId);
 
+  // Highlights remain visible to the Chair only after the
+  // corresponding reviewer has formally submitted the Review.
   const annotationRows =
     submittedAssignmentIds.length > 0
       ? await db
           .select({
             id: annotations.id,
-
-            reviewAssignmentId:
-              annotations.reviewAssignmentId,
-
+            reviewAssignmentId: annotations.reviewAssignmentId,
             pageNumber: annotations.pageNumber,
-
             selectedText: annotations.selectedText,
-
             comment: annotations.comment,
           })
           .from(annotations)
           .where(
             and(
-              eq(
-                annotations.paperFileId,
-                paper.paperFileId
-              ),
-
-              eq(
-                annotations.scope,
-                "REVIEW"
-              ),
-
+              eq(annotations.paperFileId, paper.paperFileId),
+              eq(annotations.scope, "REVIEW"),
               inArray(
                 annotations.reviewAssignmentId,
                 submittedAssignmentIds
               )
             )
           )
-          .orderBy(
-            asc(annotations.pageNumber)
-          )
+          .orderBy(asc(annotations.pageNumber))
       : [];
-
-  // ----------------------------------------------
-  // 5. Count completed Reviews.
-  // ----------------------------------------------
-
-  const submittedCount = assignmentRows.filter(
-    (row) => row.reviewStatus === "SUBMITTED"
-  ).length;
-
-  // ----------------------------------------------
-  // 6. Load an existing final Chair Decision.
-  // ----------------------------------------------
-
-  // Only Chair accounts reach this query.
-  // The decision may not exist yet.
 
   const [existingDecision] = await db
     .select({
       decision: chairDecisions.decision,
-
-      feedbackToAuthor:
-        chairDecisions.feedbackToAuthor,
-
-      confidentialNotes:
-        chairDecisions.confidentialNotes,
-
+      feedbackToAuthor: chairDecisions.feedbackToAuthor,
+      confidentialNotes: chairDecisions.confidentialNotes,
       decidedAt: chairDecisions.decidedAt,
     })
     .from(chairDecisions)
-    .where(
-      eq(
-        chairDecisions.submissionId,
-        paper.submissionId
-      )
-    )
+    .where(eq(chairDecisions.submissionId, paper.submissionId))
     .limit(1);
 
-  // ----------------------------------------------
-  // 7. Determine whether Chair can decide.
-  // ----------------------------------------------
+  // Match the server-side Chair Decision API's N-reviewer rules.
+  const orderedSlots = assignmentRows
+    .map((row) => row.slot)
+    .sort((a, b) => a - b);
+
+  const validSlots = orderedSlots.every(
+    (slot, index) => slot === index + 1
+  );
+
+  const uniqueReviewers =
+    new Set(assignmentRows.map((row) => row.reviewerId)).size ===
+    totalReviewers;
 
   const readyForDecision =
     paper.status === "REVIEWS_COMPLETED" &&
-    assignmentRows.length === 2 &&
-    assignmentRows.every(
-      (row) =>
-        row.assignmentStatus === "COMPLETED"
-    ) &&
-    submittedCount === 2 &&
+    totalReviewers >= MIN_REVIEWERS &&
+    totalReviewers <= MAX_REVIEWERS &&
+    validSlots &&
+    uniqueReviewers &&
+    submittedCount === totalReviewers &&
     !existingDecision;
-
-  // ----------------------------------------------
-  // 8. Render Chair Review Details.
-  // ----------------------------------------------
 
   return (
     <main className="min-h-screen bg-gray-50 px-4 py-8 text-gray-900">
       <div className="mx-auto max-w-5xl">
-
-        {/* Back navigation */}
-
         <Link
           href="/chair"
-          className="text-sm text-blue-700 hover:underline"
+          className="text-sm font-medium text-blue-700 hover:underline"
         >
           Back to Chair Dashboard
         </Link>
 
-        <h1 className="mt-5 text-2xl font-bold">
-          Chair — Review Details
-        </h1>
+        <h1 className="mt-5 text-2xl font-bold">Chair — Review Details</h1>
 
-        {/* ---------------------------------- */}
-        {/* Paper overview */}
-        {/* ---------------------------------- */}
-
-        <section className="mt-6 rounded-lg border bg-white p-6">
-          <h2 className="text-xl font-semibold">
-            {paper.title}
-          </h2>
+        {/* Paper overview and dynamic review progress */}
+        <section className="mt-6 rounded-lg border border-gray-200 bg-white p-6">
+          <h2 className="text-xl font-semibold">{paper.title}</h2>
 
           <div className="mt-3 space-y-2 text-sm text-gray-700">
             <p>
-              <strong>Paper Status:</strong>{" "}
-              {paper.status}
+              <strong>Paper Status:</strong> {paper.status}
             </p>
-
             <p>
-              <strong>PDF Version:</strong>{" "}
-              {paper.pdfVersion}
+              <strong>PDF Version:</strong> {paper.pdfVersion}
             </p>
-
             <p>
-              <strong>Reviews Submitted:</strong>{" "}
-              {submittedCount} / 2
+              <strong>Assigned Reviewers:</strong> {totalReviewers}
             </p>
+            <p>
+              <strong>Reviews Submitted:</strong> {submittedCount} /{" "}
+              {totalReviewers}
+            </p>
+            <p>
+              <strong>Remaining:</strong> {remainingCount}
+            </p>
+          </div>
+
+          <div className="mt-5">
+            <div className="mb-2 flex justify-between text-xs text-gray-600">
+              <span>Review progress</span>
+              <span>{progressPercent}%</span>
+            </div>
+            <div
+              role="progressbar"
+              aria-label="Submitted review progress"
+              aria-valuemin={0}
+              aria-valuemax={totalReviewers}
+              aria-valuenow={submittedCount}
+              className="h-2.5 overflow-hidden rounded-full bg-gray-200"
+            >
+              <div
+                className="h-full rounded-full bg-blue-600 transition-all"
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
           </div>
 
           <div className="mt-5 rounded-md border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
             {existingDecision
               ? "A final Chair Decision has already been recorded."
               : readyForDecision
-                ? "Both reviews are submitted. This paper is ready for a Chair Decision."
-                : "This paper is not yet ready for a Chair Decision."}
+                ? `All ${totalReviewers} reviews are submitted. This paper is ready for a Chair Decision.`
+                : totalReviewers < MIN_REVIEWERS
+                  ? "This paper does not have the required minimum of two Reviewers."
+                  : `${remainingCount} of ${totalReviewers} Reviewers still need to complete a formal Review, or the paper is not yet ready for a Chair Decision.`}
           </div>
 
           {readyForDecision && (
@@ -370,12 +292,8 @@ async function ChairReviewsContent({
           )}
         </section>
 
-        {/* ---------------------------------- */}
-        {/* Reviewer details */}
-        {/* ---------------------------------- */}
-
+        {/* Each assigned reviewer has their own review card. */}
         <div className="mt-8 space-y-6">
-
           {assignmentRows.length === 0 && (
             <p className="rounded-lg border bg-white p-6 text-gray-600">
               No reviewers have been assigned.
@@ -384,216 +302,145 @@ async function ChairReviewsContent({
 
           {assignmentRows.map((assignment) => {
             const submitted =
+              assignment.assignmentStatus === "COMPLETED" &&
               assignment.reviewStatus === "SUBMITTED";
 
-            const reviewerAnnotations =
-              annotationRows.filter(
-                (annotation) =>
-                  annotation.reviewAssignmentId ===
-                  assignment.assignmentId
-              );
+            const reviewerAnnotations = annotationRows.filter(
+              (annotation) =>
+                annotation.reviewAssignmentId === assignment.assignmentId
+            );
 
             return (
               <section
                 key={assignment.assignmentId}
-                className="rounded-lg border bg-white p-6"
+                className="rounded-lg border border-gray-200 bg-white p-6"
               >
-
-                {/* Reviewer header */}
-
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <h2 className="text-xl font-bold">
                     Reviewer {assignment.slot}
                   </h2>
-
                   <span className="rounded-md bg-gray-100 px-3 py-1 text-sm font-medium">
-                    {submitted
-                      ? "SUBMITTED"
-                      : assignment.assignmentStatus}
+                    {submitted ? "SUBMITTED" : assignment.assignmentStatus}
                   </span>
                 </div>
 
-                {/* Chair-only reviewer identity */}
-
+                {/* Only Chairs may see reviewer names and emails. */}
                 <div className="mt-3 space-y-1 text-sm text-gray-600">
                   <p>
-                    <strong>Name:</strong>{" "}
-                    {assignment.reviewerName}
+                    <strong>Name:</strong> {assignment.reviewerName}
                   </p>
-
                   <p>
-                    <strong>Email:</strong>{" "}
-                    {assignment.reviewerEmail}
+                    <strong>Email:</strong> {assignment.reviewerEmail}
                   </p>
                 </div>
 
                 {!submitted ? (
                   <p className="mt-6 rounded-md border bg-gray-50 p-4 text-sm text-gray-600">
-                    This Reviewer has not submitted
-                    a final review yet.
+                    This Reviewer has not submitted a final Review yet.
+                    Draft Review content is not displayed.
                   </p>
                 ) : (
                   <div className="mt-6 space-y-7">
-
-                    {/* ------------------------ */}
-                    {/* Quality scores */}
-                    {/* ------------------------ */}
-
                     <div>
-                      <h3 className="text-lg font-semibold">
-                        Quality Scores
-                      </h3>
-
+                      <h3 className="text-lg font-semibold">Quality Scores</h3>
                       <div className="mt-4 grid gap-4 md:grid-cols-3">
                         <ScoreDisplay
                           label="Originality"
-                          value={
-                            assignment.originalityScore
-                          }
+                          value={assignment.originalityScore}
                         />
-
                         <ScoreDisplay
                           label="Technical Quality"
-                          value={
-                            assignment.technicalQualityScore
-                          }
+                          value={assignment.technicalQualityScore}
                         />
-
                         <ScoreDisplay
                           label="Clarity"
-                          value={
-                            assignment.clarityScore
-                          }
+                          value={assignment.clarityScore}
                         />
                       </div>
                     </div>
-
-                    {/* ------------------------ */}
-                    {/* Recommendation */}
-                    {/* ------------------------ */}
 
                     <div>
                       <h3 className="text-lg font-semibold">
                         Reviewer Recommendation
                       </h3>
-
                       <p className="mt-2 inline-block rounded-md border bg-gray-50 px-4 py-2 font-semibold">
-                        {assignment.recommendation ===
-                        "ACCEPT"
+                        {assignment.recommendation === "ACCEPT"
                           ? "Recommend Accept"
-                          : assignment.recommendation ===
-                              "REJECT"
+                          : assignment.recommendation === "REJECT"
                             ? "Recommend Reject"
                             : "No Recommendation"}
                       </p>
-
                       <p className="mt-2 text-xs text-gray-500">
-                        The recommendation is advisory.
-                        The Chair makes the final decision.
+                        Recommendations are advisory. The Chair makes the
+                        final decision.
                       </p>
                     </div>
 
-                    {/* ------------------------ */}
-                    {/* Review comments */}
-                    {/* ------------------------ */}
-
                     <ReviewText
                       title="Overall Comments"
-                      content={
-                        assignment.overallComments
-                      }
+                      content={assignment.overallComments}
                     />
-
                     <ReviewText
                       title="Feedback to Author"
-                      content={
-                        assignment.feedbackToAuthor
-                      }
+                      content={assignment.feedbackToAuthor}
                     />
-
-                    {/* Confidential information */}
 
                     <div className="rounded-lg border border-gray-300 p-4">
                       <ReviewText
                         title="Confidential Comments to Chair"
-                        content={
-                          assignment.confidentialCommentsToChair
-                        }
+                        content={assignment.confidentialCommentsToChair}
                       />
-
                       <p className="mt-3 text-xs text-gray-600">
-                        Chair-only information.
-                        Do not release these comments
-                        to Authors.
+                        Chair-only information. Do not release these
+                        comments to Authors.
                       </p>
                     </div>
 
-                    {/* ------------------------ */}
-                    {/* PDF highlights */}
-                    {/* ------------------------ */}
-
                     <div className="border-t pt-5">
                       <h3 className="text-lg font-semibold">
-                        PDF Highlights and Comments (
-                        {reviewerAnnotations.length})
+                        PDF Highlights and Comments ({reviewerAnnotations.length})
                       </h3>
-
                       {reviewerAnnotations.length === 0 ? (
                         <p className="mt-3 text-sm text-gray-500">
                           No saved annotations.
                         </p>
                       ) : (
                         <div className="mt-4 space-y-3">
-                          {reviewerAnnotations.map(
-                            (annotation) => (
-                              <div
-                                key={annotation.id}
-                                className="rounded-md border border-yellow-200 bg-yellow-50 p-4"
-                              >
-
-                                <p className="text-xs font-medium text-gray-600">
-                                  Page{" "}
-                                  {annotation.pageNumber}
-                                </p>
-
-                                <p className="mt-2 whitespace-pre-wrap text-sm">
-                                  {annotation.selectedText}
-                                </p>
-
-                                {annotation.comment && (
-                                  <div className="mt-3 rounded-md bg-white p-3">
-                                    <p className="text-xs font-semibold">
-                                      Reviewer Comment
-                                    </p>
-
-                                    <p className="mt-1 whitespace-pre-wrap text-sm">
-                                      {annotation.comment}
-                                    </p>
-                                  </div>
-                                )}
-                              </div>
-                            )
-                          )}
+                          {reviewerAnnotations.map((annotation) => (
+                            <div
+                              key={annotation.id}
+                              className="rounded-md border border-yellow-200 bg-yellow-50 p-4"
+                            >
+                              <p className="text-xs font-medium text-gray-600">
+                                Page {annotation.pageNumber}
+                              </p>
+                              <p className="mt-2 whitespace-pre-wrap text-sm">
+                                {annotation.selectedText}
+                              </p>
+                              {annotation.comment && (
+                                <div className="mt-3 rounded-md bg-white p-3">
+                                  <p className="text-xs font-semibold">
+                                    Reviewer Comment
+                                  </p>
+                                  <p className="mt-1 whitespace-pre-wrap text-sm">
+                                    {annotation.comment}
+                                  </p>
+                                </div>
+                              )}
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
 
-                    {/* ------------------------ */}
-                    {/* Submission timestamp */}
-                    {/* ------------------------ */}
-
                     {assignment.submittedAt && (
                       <p className="border-t pt-4 text-xs text-gray-500">
                         Submitted:{" "}
-                        {assignment.submittedAt.toLocaleString(
-                          "en-CA",
-                          {
-                            timeZone: "America/Toronto",
-                          }
-                        )}
+                        {assignment.submittedAt.toLocaleString("en-CA", {
+                          timeZone: "America/Toronto",
+                        })}
                       </p>
                     )}
-
                   </div>
                 )}
               </section>
@@ -601,50 +448,33 @@ async function ChairReviewsContent({
           })}
         </div>
 
-        {/* ---------------------------------- */}
-        {/* Final Chair Decision */}
-        {/* ---------------------------------- */}
-
-        <div className="mt-8">
+        {/* The existing decision component handles its own form. */}
+        <div className="mt-8" id="chair-decision-form">
           <ChairDecisionForm
             submissionId={paper.submissionId}
             canDecide={readyForDecision}
             existingDecision={
               existingDecision
                 ? {
-                    decision:
-                      existingDecision.decision,
-
-                    feedbackToAuthor:
-                      existingDecision.feedbackToAuthor,
-
-                    confidentialNotes:
-                      existingDecision.confidentialNotes,
-
-                    decidedAt:
-                      existingDecision.decidedAt.toISOString(),
+                    decision: existingDecision.decision,
+                    feedbackToAuthor: existingDecision.feedbackToAuthor,
+                    confidentialNotes: existingDecision.confidentialNotes,
+                    decidedAt: existingDecision.decidedAt.toISOString(),
                   }
                 : null
             }
           />
         </div>
-
       </div>
     </main>
   );
 }
 
-// --------------------------------------------------
-// Page export with Suspense.
-// --------------------------------------------------
-
-export default function ChairReviewsPage({
-  params,
-}: PageProps) {
+export default function ChairReviewsPage({ params }: PageProps) {
   return (
     <Suspense
       fallback={
-        <main className="p-8">
+        <main className="min-h-screen bg-gray-50 p-8 text-sm text-gray-600">
           Loading Chair Review Details...
         </main>
       }

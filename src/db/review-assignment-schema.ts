@@ -48,14 +48,15 @@ export const reviewAssignments = pgTable(
         onDelete: "restrict",
       }),
 
-    // Chair who created this assignment.
+    // Chair who created the assignment.
     assignedById: text("assigned_by_id")
       .notNull()
       .references(() => user.id, {
         onDelete: "restrict",
       }),
 
-    // Two review positions: 1 or 2.
+    // Reviewer position within this PDF version.
+    // Supports 1, 2, 3, 4, ... instead of only 1 or 2.
     slot: integer("slot").notNull(),
 
     status: reviewAssignmentStatusEnum("status")
@@ -79,8 +80,8 @@ export const reviewAssignments = pgTable(
     }),
   },
   (table) => [
-    // Same reviewer cannot be assigned twice
-    // to the same PDF version.
+    // The same reviewer cannot be assigned
+    // more than once to the same PDF version.
     uniqueIndex(
       "review_assignments_file_reviewer_unique"
     ).on(
@@ -88,8 +89,8 @@ export const reviewAssignments = pgTable(
       table.reviewerId
     ),
 
-    // Each PDF version has at most
-    // one Reviewer in each slot.
+    // Each PDF version can have only one
+    // reviewer per position (slot).
     uniqueIndex(
       "review_assignments_file_slot_unique"
     ).on(
@@ -97,19 +98,22 @@ export const reviewAssignments = pgTable(
       table.slot
     ),
 
-    // Efficiently find a Reviewer's assignments.
+    // Efficient lookup by reviewer.
     index(
       "review_assignments_reviewer_id_idx"
     ).on(table.reviewerId),
 
+    // Efficient lookup by assignment status.
     index(
       "review_assignments_status_idx"
     ).on(table.status),
 
-    // Only positions 1 and 2 are allowed.
+    // Slots must be positive integers.
+    // The minimum total of TWO reviewers
+    // will be enforced by the assignment API.
     check(
       "review_assignments_slot_check",
-      sql`${table.slot} IN (1, 2)`
+      sql`${table.slot} >= 1`
     ),
   ]
 );

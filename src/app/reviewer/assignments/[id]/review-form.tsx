@@ -1,4 +1,3 @@
-
 "use client";
 
 import {
@@ -6,8 +5,22 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { useRouter } from "next/navigation";
+
+import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 
 type Recommendation = "" | "ACCEPT" | "REJECT";
+type ReviewStatus = "NOT_STARTED" | "DRAFT" | "SUBMITTED";
 
 type ReviewFormValues = {
   originalityScore: string;
@@ -41,6 +54,15 @@ type ReviewApiResponse = {
   error?: string;
 };
 
+type SubmitApiResponse = {
+  ok?: boolean;
+  error?: string;
+  reviewStatus?: string;
+  assignmentStatus?: string;
+  paperStatus?: string;
+  submittedAt?: string;
+};
+
 const emptyForm: ReviewFormValues = {
   originalityScore: "",
   technicalQualityScore: "",
@@ -69,33 +91,20 @@ const scoreFields = [
   },
 ] as const;
 
-function scoreToString(
-  value: number | null | undefined
-): string {
+function scoreToString(value: number | null | undefined): string {
   return value == null ? "" : String(value);
 }
 
-function toFormValues(
-  review: SavedReview | null
-): ReviewFormValues {
-  if (!review) {
-    return { ...emptyForm };
-  }
+function toFormValues(review: SavedReview | null): ReviewFormValues {
+  if (!review) return { ...emptyForm };
 
   return {
-    originalityScore: scoreToString(
-      review.originalityScore
-    ),
-    technicalQualityScore: scoreToString(
-      review.technicalQualityScore
-    ),
-    clarityScore: scoreToString(
-      review.clarityScore
-    ),
+    originalityScore: scoreToString(review.originalityScore),
+    technicalQualityScore: scoreToString(review.technicalQualityScore),
+    clarityScore: scoreToString(review.clarityScore),
     overallComments: review.overallComments,
     feedbackToAuthor: review.feedbackToAuthor,
-    confidentialCommentsToChair:
-      review.confidentialCommentsToChair,
+    confidentialCommentsToChair: review.confidentialCommentsToChair,
     recommendation: review.recommendation ?? "",
   };
 }
@@ -104,13 +113,13 @@ function parseScore(value: string): number | null {
   return value === "" ? null : Number(value);
 }
 
-async function readResponse(
+async function readResponse<T extends { error?: string }>(
   response: Response
-): Promise<ReviewApiResponse> {
-  let data: ReviewApiResponse;
+): Promise<T> {
+  let data: T;
 
   try {
-    data = (await response.json()) as ReviewApiResponse;
+    data = (await response.json()) as T;
   } catch {
     throw new Error(
       `Unexpected server response: HTTP ${response.status}`
@@ -131,36 +140,24 @@ export default function ReviewForm({
 }: {
   assignmentId: string;
 }) {
-  const apiUrl =
-    `/api/reviewer/assignments/${assignmentId}/review`;
+  const router = useRouter();
+  const apiUrl = `/api/reviewer/assignments/${assignmentId}/review`;
 
-  const [form, setForm] =
-    useState<ReviewFormValues>(emptyForm);
-
+  const [form, setForm] = useState<ReviewFormValues>(emptyForm);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [canEdit, setCanEdit] = useState(false);
-
-  const [assignmentStatus, setAssignmentStatus] =
-    useState("ASSIGNED");
-
+  const [assignmentStatus, setAssignmentStatus] = useState("ASSIGNED");
   const [reviewStatus, setReviewStatus] =
-    useState("NOT_STARTED");
-
-  const [lastSaved, setLastSaved] =
-    useState<string | null>(null);
-
-  const [hasUnsavedChanges, setHasUnsavedChanges] =
-    useState(false);
-
+    useState<ReviewStatus>("NOT_STARTED");
+  const [lastSaved, setLastSaved] = useState<string | null>(null);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [error, setError] = useState("");
-  const [successMessage, setSuccessMessage] =
-    useState("");
+  const [successMessage, setSuccessMessage] = useState("");
 
-  // ----------------------------------------------
-  // Load saved Review Draft.
-  // ----------------------------------------------
-
+  // Load only the current Reviewer's own saved Review.
   useEffect(() => {
     const controller = new AbortController();
 
@@ -173,84 +170,79 @@ export default function ReviewForm({
           signal: controller.signal,
         });
 
-        const data = await readResponse(response);
+        const data = await readResponse<ReviewApiResponse>(response);
 
         if (
           data.review === undefined ||
           typeof data.canEdit !== "boolean" ||
           typeof data.assignmentStatus !== "string"
         ) {
-          throw new Error(
-            "Invalid Review API response."
-          );
+          throw new Error("Invalid Review API response.");
         }
 
-        if (controller.signal.aborted) {
-          return;
-        }
+        if (controller.signal.aborted) return;
 
         setForm(toFormValues(data.review));
         setCanEdit(data.canEdit);
         setAssignmentStatus(data.assignmentStatus);
-
-        setReviewStatus(
-          data.review?.status ?? "NOT_STARTED"
-        );
-
-        setLastSaved(
-          data.review?.updatedAt ?? null
-        );
-
+        setReviewStatus(data.review?.status ?? "NOT_STARTED");
+        setLastSaved(data.review?.updatedAt ?? null);
         setHasUnsavedChanges(false);
         setError("");
       } catch (caught) {
-        if (controller.signal.aborted) {
-          return;
-        }
-
+        if (controller.signal.aborted) return;
         setError(
           caught instanceof Error
             ? caught.message
-            : "Failed to load Review Draft."
+            : "Failed to load Review."
         );
       } finally {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-        }
+        if (!controller.signal.aborted) setLoading(false);
       }
     }
 
     void loadReview();
-
     return () => controller.abort();
   }, [apiUrl]);
 
-  // ----------------------------------------------
-  // Form state changes.
-  // ----------------------------------------------
+  // Mirrors the completeness rules of the POST /review/submit API.
+  const validScore = (score: string) =>
+    ["1", "2", "3", "4", "5"].includes(score);
+
+  const completeForm =
+    validScore(form.originalityScore) &&
+    validScore(form.technicalQualityScore) &&
+    validScore(form.clarityScore) &&
+    form.overallComments.trim().length > 0 &&
+    form.feedbackToAuthor.trim().length > 0 &&
+    (form.recommendation === "ACCEPT" ||
+      form.recommendation === "REJECT");
+
+  const canSubmit =
+    canEdit &&
+    reviewStatus === "DRAFT" &&
+    assignmentStatus === "IN_PROGRESS" &&
+    completeForm &&
+    !hasUnsavedChanges &&
+    !loading &&
+    !saving &&
+    !submitting;
 
   function updateField<K extends keyof ReviewFormValues>(
     field: K,
     value: ReviewFormValues[K]
   ) {
-    setForm((previous) => ({
-      ...previous,
-      [field]: value,
-    }));
+    if (!canEdit || saving || submitting) return;
 
+    setForm((previous) => ({ ...previous, [field]: value }));
     setHasUnsavedChanges(true);
     setSuccessMessage("");
     setError("");
   }
 
-  // ----------------------------------------------
-  // Save Draft Review.
-  // ----------------------------------------------
-
+  // Save an incomplete or complete Draft Review; do not submit it.
   async function saveDraft() {
-    if (!canEdit || loading || saving) {
-      return;
-    }
+    if (!canEdit || loading || saving || submitting) return;
 
     setSaving(true);
     setError("");
@@ -260,49 +252,32 @@ export default function ReviewForm({
       const response = await fetch(apiUrl, {
         method: "PUT",
         credentials: "same-origin",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          originalityScore: parseScore(
-            form.originalityScore
-          ),
-          technicalQualityScore: parseScore(
-            form.technicalQualityScore
-          ),
-          clarityScore: parseScore(
-            form.clarityScore
-          ),
+          originalityScore: parseScore(form.originalityScore),
+          technicalQualityScore: parseScore(form.technicalQualityScore),
+          clarityScore: parseScore(form.clarityScore),
           overallComments: form.overallComments,
           feedbackToAuthor: form.feedbackToAuthor,
           confidentialCommentsToChair:
             form.confidentialCommentsToChair,
-          recommendation:
-            form.recommendation || null,
+          recommendation: form.recommendation || null,
         }),
       });
 
-      const data = await readResponse(response);
+      const data = await readResponse<ReviewApiResponse>(response);
 
       if (!data.ok || !data.review) {
-        throw new Error(
-          "Server did not confirm the saved Review."
-        );
+        throw new Error("Server did not confirm the saved Review.");
       }
 
       setForm(toFormValues(data.review));
       setReviewStatus(data.review.status);
-
-      setAssignmentStatus(
-        data.assignmentStatus ?? "IN_PROGRESS"
-      );
-
+      setAssignmentStatus(data.assignmentStatus ?? "IN_PROGRESS");
       setLastSaved(data.review.updatedAt);
       setHasUnsavedChanges(false);
-
-      setSuccessMessage(
-        "Draft Review saved successfully."
-      );
+      setSuccessMessage("Draft Review saved successfully.");
+      router.refresh();
     } catch (caught) {
       setError(
         caught instanceof Error
@@ -314,29 +289,69 @@ export default function ReviewForm({
     }
   }
 
-  function handleSubmit(
-    event: FormEvent<HTMLFormElement>
-  ) {
+  function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void saveDraft();
   }
 
-  // ----------------------------------------------
-  // Loading / failure states.
-  // ----------------------------------------------
+  // Submit the SAVED Review; never submit unsaved form edits.
+  async function submitFinalReview() {
+    if (!canSubmit) return;
+
+    setSubmitting(true);
+    setError("");
+    setSuccessMessage("");
+
+    try {
+      const response = await fetch(`${apiUrl}/submit`, {
+        method: "POST",
+        credentials: "same-origin",
+      });
+
+      const data = await readResponse<SubmitApiResponse>(response);
+
+      if (
+        data.ok !== true ||
+        data.reviewStatus !== "SUBMITTED" ||
+        data.assignmentStatus !== "COMPLETED"
+      ) {
+        throw new Error(
+          "Unexpected submission response. Please refresh and check the Review status."
+        );
+      }
+
+      setReviewStatus("SUBMITTED");
+      setAssignmentStatus("COMPLETED");
+      setCanEdit(false);
+      setHasUnsavedChanges(false);
+      setConfirmOpen(false);
+      if (data.submittedAt) setLastSaved(data.submittedAt);
+
+      // Reviewer sees only the outcome of their own submission.
+      // Conference-wide review progress is Chair-only information.
+      setSuccessMessage(
+        "Final Review submitted successfully. Your review and annotations are now locked and cannot be edited."
+      );
+
+      // Refresh server-rendered assignment state and PDF reader permissions.
+      router.refresh();
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "Failed to submit Final Review."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   if (loading) {
     return (
-      <section
-        id="review-form"
-        className="rounded-lg border bg-white p-6"
-      >
-        <h2 className="text-xl font-bold">
-          My Review
-        </h2>
-
+      <section id="review-form" className="rounded-lg border bg-white p-6">
+        <h2 className="text-xl font-bold">My Review</h2>
         <p className="mt-3 text-sm text-gray-600">
-          Loading your saved Review Draft...
+          Loading your saved Review...
         </p>
       </section>
     );
@@ -344,31 +359,17 @@ export default function ReviewForm({
 
   if (error && reviewStatus === "NOT_STARTED" && !canEdit) {
     return (
-      <section
-        id="review-form"
-        className="rounded-lg border bg-white p-6"
-      >
-        <h2 className="text-xl font-bold">
-          My Review
-        </h2>
-
-        <p
-          role="alert"
-          className="mt-3 text-sm text-red-700"
-        >
+      <section id="review-form" className="rounded-lg border bg-white p-6">
+        <h2 className="text-xl font-bold">My Review</h2>
+        <p role="alert" className="mt-3 text-sm text-red-700">
           {error}
         </p>
-
         <p className="mt-2 text-sm text-gray-500">
-          Please refresh the page to retry.
+          Refresh the page to retry.
         </p>
       </section>
     );
   }
-
-  // ----------------------------------------------
-  // Review Form UI.
-  // ----------------------------------------------
 
   return (
     <section
@@ -377,105 +378,70 @@ export default function ReviewForm({
     >
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold">
-            My Review
-          </h2>
-
+          <h2 className="text-xl font-bold">My Review</h2>
           <p className="mt-2 text-sm text-gray-600">
-            Evaluate the assigned paper and save
-            your review as a draft.
+            Evaluate this paper, save a Draft, and submit it when ready.
           </p>
         </div>
-
         <div className="space-y-1 text-right text-sm">
-          <p>
-            <span className="font-semibold">
-              Review:
-            </span>{" "}
-            {reviewStatus}
-          </p>
-
-          <p className="text-gray-600">
-            Assignment: {assignmentStatus}
-          </p>
+          <p><strong>Review:</strong> {reviewStatus}</p>
+          <p className="text-gray-600">Assignment: {assignmentStatus}</p>
         </div>
       </div>
 
       {lastSaved && (
         <p className="mt-3 text-xs text-gray-500">
-          Last saved:{" "}
-          {new Date(lastSaved).toLocaleString()}
+          {reviewStatus === "SUBMITTED" ? "Submitted / last updated" : "Last saved"}: {new Date(lastSaved).toLocaleString()}
         </p>
       )}
 
       <div className="mt-5 rounded-md border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
-        You can save an incomplete Draft Review.
-        Your recommendation is advisory only.
-        The Chair makes the final paper decision.
+        You may save an incomplete Draft Review. The final submission requires
+        all three scores, Overall Comments, Feedback to Author, and a
+        Recommendation. The Chair makes the final paper decision.
       </div>
 
       {!canEdit && (
         <p className="mt-4 rounded-md border border-gray-200 bg-gray-50 p-3 text-sm text-gray-700">
-          This Review is read-only.
+          {reviewStatus === "SUBMITTED"
+            ? "This Review has been formally submitted and is read-only."
+            : "This Review is read-only."}
         </p>
       )}
 
-      <form
-        onSubmit={handleSubmit}
-        className="mt-6 space-y-7"
-      >
+      <form onSubmit={handleSave} className="mt-6 space-y-7">
         <fieldset
-          disabled={!canEdit || saving}
+          disabled={!canEdit || saving || submitting}
           className="space-y-7 disabled:opacity-70"
         >
-          {/* Three review scores */}
           <div>
-            <h3 className="text-lg font-semibold">
-              Paper Quality Scores
-            </h3>
-
+            <h3 className="text-lg font-semibold">Paper Quality Scores</h3>
             <p className="mt-1 text-sm text-gray-500">
-              Select 1–5 for each criterion.
-              Scores may be left blank in a draft.
+              Select 1–5 for each criterion. Scores may be blank in a Draft.
             </p>
-
             <div className="mt-4 grid gap-4 md:grid-cols-3">
               {scoreFields.map((field) => (
-                <div
-                  key={field.key}
-                  className="rounded-lg border p-4"
-                >
+                <div key={field.key} className="rounded-lg border p-4">
                   <label
                     htmlFor={field.key}
                     className="block text-sm font-semibold"
                   >
                     {field.label}
                   </label>
-
                   <p className="mt-1 min-h-9 text-xs text-gray-500">
                     {field.description}
                   </p>
-
                   <select
                     id={field.key}
                     value={form[field.key]}
                     onChange={(event) =>
-                      updateField(
-                        field.key,
-                        event.target.value
-                      )
+                      updateField(field.key, event.target.value)
                     }
                     className="mt-3 w-full rounded-md border border-gray-300 bg-white p-2 text-sm"
                   >
-                    <option value="">
-                      Not scored
-                    </option>
-
+                    <option value="">Not scored</option>
                     {[1, 2, 3, 4, 5].map((score) => (
-                      <option
-                        key={score}
-                        value={score}
-                      >
+                      <option key={score} value={score}>
                         {score} / 5
                       </option>
                     ))}
@@ -485,179 +451,163 @@ export default function ReviewForm({
             </div>
           </div>
 
-          {/* Overall Comments */}
           <div>
-            <label
-              htmlFor="overall-comments"
-              className="block text-sm font-semibold"
-            >
+            <label htmlFor="overall-comments" className="block text-sm font-semibold">
               Overall Comments
             </label>
-
             <p className="mt-1 text-xs text-gray-500">
-              Summarize the strengths, weaknesses,
-              and overall quality of the paper.
+              Summarize strengths, weaknesses, and overall quality.
             </p>
-
             <textarea
               id="overall-comments"
               rows={5}
               maxLength={6000}
               value={form.overallComments}
-              onChange={(event) =>
-                updateField(
-                  "overallComments",
-                  event.target.value
-                )
-              }
+              onChange={(event) => updateField("overallComments", event.target.value)}
               placeholder="Write your overall evaluation..."
               className="mt-2 w-full rounded-md border border-gray-300 p-3 text-sm"
             />
           </div>
 
-          {/* Feedback to Author */}
           <div>
-            <label
-              htmlFor="feedback-to-author"
-              className="block text-sm font-semibold"
-            >
+            <label htmlFor="feedback-to-author" className="block text-sm font-semibold">
               Feedback to Author
             </label>
-
             <p className="mt-1 text-xs text-gray-500">
-              Feedback intended for the author.
-              It will not be visible until the Chair
-              explicitly releases it.
+              Feedback intended for the author. It will not be visible until
+              the Chair explicitly releases it.
             </p>
-
             <textarea
               id="feedback-to-author"
               rows={5}
               maxLength={6000}
               value={form.feedbackToAuthor}
-              onChange={(event) =>
-                updateField(
-                  "feedbackToAuthor",
-                  event.target.value
-                )
-              }
+              onChange={(event) => updateField("feedbackToAuthor", event.target.value)}
               placeholder="Explain issues and suggest improvements..."
               className="mt-2 w-full rounded-md border border-gray-300 p-3 text-sm"
             />
           </div>
 
-          {/* Confidential Comments */}
           <div>
-            <label
-              htmlFor="confidential-comments"
-              className="block text-sm font-semibold"
-            >
+            <label htmlFor="confidential-comments" className="block text-sm font-semibold">
               Confidential Comments to Chair
             </label>
-
             <p className="mt-1 text-xs text-gray-500">
-              Private comments for the Chair.
-              These must not be disclosed to the author.
+              Optional private comments for the Chair. These must not be
+              disclosed to the author.
             </p>
-
             <textarea
               id="confidential-comments"
               rows={4}
               maxLength={6000}
               value={form.confidentialCommentsToChair}
               onChange={(event) =>
-                updateField(
-                  "confidentialCommentsToChair",
-                  event.target.value
-                )
+                updateField("confidentialCommentsToChair", event.target.value)
               }
               placeholder="Optional private feedback..."
               className="mt-2 w-full rounded-md border border-gray-300 p-3 text-sm"
             />
           </div>
 
-          {/* Recommendation */}
           <div>
-            <label
-              htmlFor="recommendation"
-              className="block text-sm font-semibold"
-            >
+            <label htmlFor="recommendation" className="block text-sm font-semibold">
               Reviewer Recommendation
             </label>
-
             <p className="mt-1 text-xs text-gray-500">
-              This is a recommendation, not
-              the final Chair Decision.
+              This is a recommendation, not the final Chair Decision.
             </p>
-
             <select
               id="recommendation"
               value={form.recommendation}
               onChange={(event) =>
-                updateField(
-                  "recommendation",
-                  event.target.value as Recommendation
-                )
+                updateField("recommendation", event.target.value as Recommendation)
               }
               className="mt-2 w-full rounded-md border border-gray-300 bg-white p-3 text-sm md:max-w-sm"
             >
-              <option value="">
-                No recommendation yet
-              </option>
-
-              <option value="ACCEPT">
-                Recommend Accept
-              </option>
-
-              <option value="REJECT">
-                Recommend Reject
-              </option>
+              <option value="">No recommendation yet</option>
+              <option value="ACCEPT">Recommend Accept</option>
+              <option value="REJECT">Recommend Reject</option>
             </select>
           </div>
 
-          {/* Save Draft */}
-          <div className="border-t pt-5">
-            <div className="flex flex-wrap items-center gap-4">
-              <button
-                type="submit"
-                disabled={!canEdit || saving}
-                className="rounded-md bg-blue-700 px-6 py-3 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {saving
-                  ? "Saving Draft..."
-                  : "Save Draft Review"}
-              </button>
+          {/* Saving and final submission are deliberately separate actions. */}
+          {canEdit && (
+            <div className="border-t pt-5">
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  type="submit"
+                  disabled={saving || submitting}
+                  className="bg-blue-700 px-6 text-white hover:bg-blue-800"
+                >
+                  {saving ? "Saving Draft..." : "Save Draft Review"}
+                </Button>
 
-              {hasUnsavedChanges && (
-                <span className="text-sm text-amber-700">
-                  Unsaved changes
-                </span>
-              )}
+                <AlertDialog
+                  open={confirmOpen}
+                  onOpenChange={(nextOpen) => {
+                    if (!submitting) setConfirmOpen(nextOpen);
+                  }}
+                >
+                  <AlertDialogTrigger asChild>
+                    <Button type="button" variant="destructive" disabled={!canSubmit}>
+                      Submit Final Review
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>Submit your final Review?</AlertDialogTitle>
+                      <AlertDialogDescription>
+                        This permanently submits your saved scores, comments,
+                        feedback, and recommendation. Your Review and PDF
+                        annotations will be locked. You cannot undo this action.
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    {error && (
+                      <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                        {error}
+                      </p>
+                    )}
+                    <AlertDialogFooter>
+                      <AlertDialogCancel disabled={submitting}>Cancel</AlertDialogCancel>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        disabled={submitting}
+                        onClick={() => void submitFinalReview()}
+                      >
+                        {submitting ? "Submitting..." : "Yes, Submit Final Review"}
+                      </Button>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+
+                {hasUnsavedChanges && (
+                  <span className="text-sm text-amber-700">Unsaved changes</span>
+                )}
+              </div>
+
+              <p className="mt-3 text-xs text-gray-600">
+                {reviewStatus === "NOT_STARTED"
+                  ? "Save your Draft Review first to enable final submission."
+                  : hasUnsavedChanges
+                    ? "Save your latest changes before submitting the final Review."
+                    : !completeForm
+                      ? "Complete all three scores, Overall Comments, Feedback to Author, and Recommendation, then save the Draft."
+                      : "Your complete Draft is saved. Submit Final Review will permanently lock it."}
+              </p>
             </div>
-
-            <p className="mt-3 text-xs text-gray-500">
-              Saving a draft does not submit the
-              Review or lock your annotations.
-            </p>
-          </div>
+          )}
         </fieldset>
       </form>
 
-      {/* Status messages */}
       {successMessage && (
-        <p
-          role="status"
-          className="mt-5 rounded-md border border-gray-200 bg-gray-50 p-3 text-sm text-gray-800"
-        >
+        <p role="status" className="mt-5 rounded-md border border-green-200 bg-green-50 p-3 text-sm text-green-800">
           {successMessage}
         </p>
       )}
 
-      {error && (
-        <p
-          role="alert"
-          className="mt-5 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700"
-        >
+      {error && !confirmOpen && (
+        <p role="alert" className="mt-5 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">
           {error}
         </p>
       )}

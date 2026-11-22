@@ -1,14 +1,17 @@
-
 import LogoutButton from "@/app/dashboard/logout-button";
 import { Suspense } from "react";
+import Link from "next/link";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
-import { desc, eq, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, ne } from "drizzle-orm";
 
 import { auth } from "@/lib/auth";
 import { db } from "@/db";
 import { user } from "@/db/auth-schema";
 import { submissions } from "@/db/submission-schema";
+import { paperFiles } from "@/db/paper-file-schema";
+import { reviewAssignments } from "@/db/review-assignment-schema";
+import { Button } from "@/components/ui/button";
 
 import AssignReviewers from "./assign-reviewers";
 
@@ -54,7 +57,54 @@ async function ChairDashboardContent() {
     .where(eq(user.role, "REVIEWER"))
     .orderBy(user.name, user.email);
 
-  // 5. Calculate overview statistics.
+  // 5. Load review progress for the CURRENT PDF version of each paper.
+  // One batch query avoids a database request for every paper card.
+  const currentVersionAssignments =
+    papers.length === 0
+      ? []
+      : await db
+          .select({
+            submissionId: submissions.id,
+            status: reviewAssignments.status,
+          })
+          .from(reviewAssignments)
+          .innerJoin(
+            paperFiles,
+            eq(reviewAssignments.paperFileId, paperFiles.id)
+          )
+          .innerJoin(
+            submissions,
+            and(
+              eq(paperFiles.submissionId, submissions.id),
+              eq(paperFiles.version, submissions.currentVersion)
+            )
+          )
+          .where(
+            inArray(
+              submissions.id,
+              papers.map((paper) => paper.id)
+            )
+          );
+
+  const reviewProgress = new Map<
+    string,
+    { total: number; completed: number }
+  >();
+
+  for (const assignment of currentVersionAssignments) {
+    const progress = reviewProgress.get(assignment.submissionId) ?? {
+      total: 0,
+      completed: 0,
+    };
+
+    progress.total += 1;
+    if (assignment.status === "COMPLETED") {
+      progress.completed += 1;
+    }
+    reviewProgress.set(assignment.submissionId, progress);
+  }
+
+  // 6. Calculate overview statistics.
   const awaitingCount = papers.filter(
     (paper) => paper.status === "SUBMITTED"
   ).length;
@@ -81,7 +131,12 @@ async function ChairDashboardContent() {
               Chair Dashboard
             </h1>
 
-            <LogoutButton />
+            <div className="flex flex-wrap items-center gap-2">
+              <Button asChild variant="outline">
+                <Link href="/chair/reviewers">Manage Reviewers</Link>
+              </Button>
+              <LogoutButton />
+            </div>
           </div>
 
 
@@ -195,8 +250,9 @@ async function ChairDashboardContent() {
 
           <p className="mt-2 text-sm text-gray-600">
             Only formally submitted papers are shown.
-            Chair can assign two reviewers to each
-            paper awaiting assignment.
+            Chair can assign at least two reviewers to each
+            paper awaiting assignment. Open Review Details to
+            inspect the reviews and make final decisions.
           </p>
 
           {papers.length === 0 ? (
@@ -205,7 +261,15 @@ async function ChairDashboardContent() {
             </div>
           ) : (
             <div className="mt-6 space-y-6">
-              {papers.map((paper) => (
+              {papers.map((paper) => {
+                const progress = reviewProgress.get(paper.id);
+                const canViewReviews =
+                  paper.status === "UNDER_REVIEW" ||
+                  paper.status === "REVIEWS_COMPLETED" ||
+                  paper.status === "ACCEPTED" ||
+                  paper.status === "REJECTED";
+
+                return (
                 <article
                   key={paper.id}
                   className="rounded-lg border border-gray-200 p-6"
@@ -253,6 +317,36 @@ async function ChairDashboardContent() {
                     </div>
                   </div>
 
+                  {/* Progress is based on the current PDF's actual assignments. */}
+                  {progress && (
+                    <div className="mt-5 rounded-md border border-blue-100 bg-blue-50 p-4">
+                      <div className="flex flex-wrap justify-between gap-2 text-sm">
+                        <span className="font-semibold text-gray-800">
+                          Review Progress
+                        </span>
+                        <span className="text-gray-700">
+                          {progress.completed} / {progress.total} completed
+                        </span>
+                      </div>
+
+                      <div
+                        className="mt-3 h-2 overflow-hidden rounded-full bg-blue-100"
+                        role="progressbar"
+                        aria-label="Completed reviewer assignments"
+                        aria-valuemin={0}
+                        aria-valuemax={progress.total}
+                        aria-valuenow={progress.completed}
+                      >
+                        <div
+                          className="h-full rounded-full bg-blue-600"
+                          style={{
+                            width: `${(progress.completed / progress.total) * 100}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   {/* Reviewer assignment controls */}
                   <div className="mt-6 border-t border-gray-200 pt-6">
                     {paper.status === "SUBMITTED" ? (
@@ -273,8 +367,23 @@ async function ChairDashboardContent() {
                       </p>
                     )}
                   </div>
+
+                  {/* Review Details is available after assignment,
+                      including for papers already ACCEPTED or REJECTED. */}
+                  {canViewReviews && (
+                    <Button
+                      asChild
+                      variant="outline"
+                      className="mt-4 h-[38px] rounded-md border-blue-300 px-4 text-sm font-medium text-blue-700 shadow-none hover:bg-blue-50 hover:text-blue-800"
+                    >
+                      <Link href={`/chair/submissions/${paper.id}/reviews`}>
+                        View Reviews
+                      </Link>
+                    </Button>
+                  )}
                 </article>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

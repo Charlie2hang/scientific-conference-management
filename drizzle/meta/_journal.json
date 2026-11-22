@@ -57,6 +57,13 @@
       "when": 1795111544405,
       "tag": "0007_spooky_magma",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795382485162,
+      "tag": "0008_bored_gunslinger",
+      "breakpoints": true
     }
   ]
 }

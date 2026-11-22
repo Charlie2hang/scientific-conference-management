@@ -1,5 +1,5 @@
 
-import LogoutButton from "@/app/dashboard/logout-button";
+import Link from "next/link";
 import { Suspense } from "react";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
@@ -11,8 +11,11 @@ import { submissions } from "@/db/submission-schema";
 import { paperFiles } from "@/db/paper-file-schema";
 import { reviewAssignments } from "@/db/review-assignment-schema";
 
+import { Button } from "@/components/ui/button";
+import LogoutButton from "@/app/dashboard/logout-button";
+
 async function ReviewerDashboardContent() {
-  // 1. Check login session.
+  // 1. Authenticate the Reviewer.
   const session = await auth.api.getSession({
     headers: await headers(),
   });
@@ -21,13 +24,12 @@ async function ReviewerDashboardContent() {
     redirect("/login");
   }
 
-  // 2. Only REVIEWER users can access this page.
   if (session.user.role !== "REVIEWER") {
     notFound();
   }
 
-  // 3. Find assignments belonging to this reviewer.
-  // Never query or return author identity information.
+  // 2. Fetch only this Reviewer's assignments.
+  // Do not expose author identity.
   const assignments = await db
     .select({
       assignmentId: reviewAssignments.id,
@@ -67,7 +69,7 @@ async function ReviewerDashboardContent() {
       desc(reviewAssignments.assignedAt)
     );
 
-  // 4. Calculate reviewer statistics.
+  // 3. Calculate statistics.
   const assignedCount = assignments.filter(
     (item) => item.assignmentStatus === "ASSIGNED"
   ).length;
@@ -81,12 +83,11 @@ async function ReviewerDashboardContent() {
   ).length;
 
   return (
-    <main className="min-h-screen bg-gray-50 px-6 py-10 text-gray-900">
+    <main className="min-h-screen bg-gray-50 px-4 py-8 text-gray-900 sm:px-6 sm:py-10">
       <div className="mx-auto max-w-5xl space-y-8">
 
         {/* Reviewer profile */}
-        
-        <header className="rounded-xl border border-gray-200 bg-white p-8 shadow-sm">
+        <header className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm sm:p-8">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <h1 className="text-3xl font-bold">
               Reviewer Dashboard
@@ -94,7 +95,6 @@ async function ReviewerDashboardContent() {
 
             <LogoutButton />
           </div>
-
 
           <p className="mt-2 text-gray-600">
             Scientific Conference Management System
@@ -118,7 +118,7 @@ async function ReviewerDashboardContent() {
           </div>
         </header>
 
-        {/* Review statistics */}
+        {/* Review overview */}
         <section>
           <h2 className="text-xl font-semibold">
             My Review Overview
@@ -129,6 +129,7 @@ async function ReviewerDashboardContent() {
               <p className="text-sm text-gray-600">
                 Assigned
               </p>
+
               <p className="mt-3 text-3xl font-bold">
                 {assignedCount}
               </p>
@@ -138,6 +139,7 @@ async function ReviewerDashboardContent() {
               <p className="text-sm text-gray-600">
                 In Progress
               </p>
+
               <p className="mt-3 text-3xl font-bold">
                 {inProgressCount}
               </p>
@@ -147,6 +149,7 @@ async function ReviewerDashboardContent() {
               <p className="text-sm text-gray-600">
                 Completed
               </p>
+
               <p className="mt-3 text-3xl font-bold">
                 {completedCount}
               </p>
@@ -155,7 +158,7 @@ async function ReviewerDashboardContent() {
         </section>
 
         {/* Assigned papers */}
-        <section className="rounded-xl border border-gray-200 bg-white p-8 shadow-sm">
+        <section className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm sm:p-8">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-2xl font-semibold">
               My Assigned Papers
@@ -167,8 +170,8 @@ async function ReviewerDashboardContent() {
           </div>
 
           <p className="mt-2 text-sm text-gray-600">
-            Only papers assigned to your reviewer account
-            are listed here.
+            Only papers assigned to your Reviewer
+            account are listed here.
           </p>
 
           {assignments.length === 0 ? (
@@ -177,78 +180,136 @@ async function ReviewerDashboardContent() {
             </div>
           ) : (
             <div className="mt-6 space-y-5">
-              {assignments.map((item) => (
-                <article
-                  key={item.assignmentId}
-                  className="rounded-lg border border-gray-200 p-6"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <h3 className="text-lg font-semibold">
-                      {item.paperTitle || "Untitled Paper"}
-                    </h3>
+              {assignments.map((item) => {
+                const isCompleted =
+                  item.assignmentStatus === "COMPLETED";
 
-                    <span className="rounded-md bg-blue-50 px-3 py-1 text-sm font-medium text-blue-800">
-                      {item.assignmentStatus}
-                    </span>
-                  </div>
+                const isInProgress =
+                  item.assignmentStatus === "IN_PROGRESS";
 
-                  <div className="mt-4 space-y-3 text-sm text-gray-700">
-                    <p>
-                      <strong>Review Assignment ID:</strong>{" "}
-                      <span className="break-all">
-                        {item.assignmentId}
+                const buttonLabel = isCompleted
+                  ? "View Review"
+                  : isInProgress
+                    ? "Continue Review"
+                    : "Open Review";
+
+                return (
+                  <article
+                    key={item.assignmentId}
+                    className="rounded-lg border border-gray-200 bg-white p-5 sm:p-6"
+                  >
+                    {/* Paper title and status */}
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <h3 className="text-lg font-semibold">
+                        {item.paperTitle ||
+                          "Untitled Paper"}
+                      </h3>
+
+                      <span
+                        className={
+                          isCompleted
+                            ? "rounded-md bg-green-50 px-3 py-1 text-sm font-medium text-green-800"
+                            : isInProgress
+                              ? "rounded-md bg-amber-50 px-3 py-1 text-sm font-medium text-amber-800"
+                              : "rounded-md bg-blue-50 px-3 py-1 text-sm font-medium text-blue-800"
+                        }
+                      >
+                        {item.assignmentStatus}
                       </span>
-                    </p>
-
-                    <p>
-                      <strong>Paper Status:</strong>{" "}
-                      {item.paperStatus}
-                    </p>
-
-                    <p>
-                      <strong>PDF Version:</strong>{" "}
-                      {item.pdfVersion}
-                    </p>
-
-                    <p>
-                      <strong>PDF Pages:</strong>{" "}
-                      {item.pageCount}
-                    </p>
-
-                    <p>
-                      <strong>Assigned Date:</strong>{" "}
-                      {item.assignedAt
-                        .toISOString()
-                        .slice(0, 10)}
-                    </p>
-
-                    <p>
-                      <strong>Keywords:</strong>{" "}
-                      {item.paperKeywords.length > 0
-                        ? item.paperKeywords.join(", ")
-                        : "None"}
-                    </p>
-
-                    <div>
-                      <p className="font-semibold">
-                        Paper Abstract:
-                      </p>
-
-                      <p className="mt-2 whitespace-pre-wrap rounded-md bg-gray-50 p-4">
-                        {item.paperAbstract}
-                      </p>
                     </div>
-                  </div>
 
-                  <div className="mt-5 border-t border-gray-200 pt-4">
-                    <p className="text-sm text-gray-500">
-                      Authorized PDF viewing, scoring,
-                      recommendations, and reviewer comments
-                      will be implemented next.
-                    </p>
-                  </div>
-                </article>
-              ))}
+                    {/* Paper information */}
+                    <div className="mt-4 space-y-3 text-sm text-gray-700">
+                      <p>
+                        <strong>
+                          Review Assignment ID:
+                        </strong>{" "}
+                        <span className="break-all">
+                          {item.assignmentId}
+                        </span>
+                      </p>
+
+                      <p>
+                        <strong>
+                          Paper Status:
+                        </strong>{" "}
+                        {item.paperStatus}
+                      </p>
+
+                      <p>
+                        <strong>
+                          PDF Version:
+                        </strong>{" "}
+                        {item.pdfVersion}
+                      </p>
+
+                      <p>
+                        <strong>
+                          PDF Pages:
+                        </strong>{" "}
+                        {item.pageCount}
+                      </p>
+
+                      <p>
+                        <strong>
+                          Assigned Date:
+                        </strong>{" "}
+                        {item.assignedAt
+                          .toISOString()
+                          .slice(0, 10)}
+                      </p>
+
+                      <p>
+                        <strong>
+                          Keywords:
+                        </strong>{" "}
+                        {item.paperKeywords.length > 0
+                          ? item.paperKeywords.join(", ")
+                          : "None"}
+                      </p>
+
+                      <div>
+                        <p className="font-semibold">
+                          Paper Abstract:
+                        </p>
+
+                        <p className="mt-2 whitespace-pre-wrap rounded-md bg-gray-50 p-4">
+                          {item.paperAbstract}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Navigation to review workspace */}
+                    <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-gray-200 pt-4">
+                      <p className="text-sm text-gray-600">
+                        {isCompleted
+                          ? "This Review has already been submitted."
+                          : "Open this assignment to read the PDF, annotate it, and complete your Review."}
+                      </p>
+
+                      <Button
+                        asChild
+                        variant={
+                          isCompleted
+                            ? "outline"
+                            : "default"
+                        }
+                        className={
+                          isCompleted
+                            ? "h-10 rounded-md px-4 text-sm font-medium"
+                            : "h-10 rounded-md bg-blue-700 px-4 text-sm font-medium text-white hover:bg-blue-800"
+                        }
+                      >
+                        <Link
+                          href={`/reviewer/assignments/${item.assignmentId}`}
+                        >
+                          {buttonLabel}
+                        </Link>
+                      </Button>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           )}
         </section>
@@ -261,7 +322,7 @@ export default function ReviewerDashboardPage() {
   return (
     <Suspense
       fallback={
-        <main className="p-8">
+        <main className="min-h-screen bg-gray-50 p-8">
           Loading Reviewer Dashboard...
         </main>
       }
