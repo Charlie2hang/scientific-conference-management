@@ -7,12 +7,16 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 
 import { auth } from "@/lib/auth";
 import { db } from "@/db";
+
 import { user } from "@/db/auth-schema";
 import { submissions } from "@/db/submission-schema";
 import { paperFiles } from "@/db/paper-file-schema";
 import { reviewAssignments } from "@/db/review-assignment-schema";
 import { reviews } from "@/db/review-schema";
 import { annotations } from "@/db/annotation-schema";
+import { chairDecisions } from "@/db/chair-decision-schema";
+
+import ChairDecisionForm from "./chair-decision-form";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -20,6 +24,10 @@ const UUID_PATTERN =
 type PageProps = {
   params: Promise<{ id: string }>;
 };
+
+// --------------------------------------------------
+// Reusable score display.
+// --------------------------------------------------
 
 function ScoreDisplay({
   label,
@@ -41,6 +49,10 @@ function ScoreDisplay({
   );
 }
 
+// --------------------------------------------------
+// Reusable review comment display.
+// --------------------------------------------------
+
 function ReviewText({
   title,
   content,
@@ -61,10 +73,17 @@ function ReviewText({
   );
 }
 
+// --------------------------------------------------
+// Chair-only Review Details page.
+// --------------------------------------------------
+
 async function ChairReviewsContent({
   params,
 }: PageProps) {
-  // 1. Authenticate Chair.
+  // ----------------------------------------------
+  // 1. Authenticate the Chair.
+  // ----------------------------------------------
+
   const session = await auth.api.getSession({
     headers: await headers(),
   });
@@ -83,7 +102,10 @@ async function ChairReviewsContent({
     notFound();
   }
 
-  // 2. Load the submission and current PDF.
+  // ----------------------------------------------
+  // 2. Load submission and current PDF.
+  // ----------------------------------------------
+
   const [paper] = await db
     .select({
       submissionId: submissions.id,
@@ -114,7 +136,8 @@ async function ChairReviewsContent({
     notFound();
   }
 
-  // Draft papers are not part of Chair review.
+  // No review details for papers that have
+  // not entered the review process.
   if (
     paper.status === "DRAFT" ||
     paper.status === "SUBMITTED" ||
@@ -123,11 +146,13 @@ async function ChairReviewsContent({
     notFound();
   }
 
-  // 3. Load assignments and submitted reviews.
-  //
-  // Important:
+  // ----------------------------------------------
+  // 3. Load reviewer assignments and reviews.
+  // ----------------------------------------------
+
   // Only SUBMITTED review contents are joined.
   // Draft review contents remain private.
+
   const assignmentRows = await db
     .select({
       assignmentId: reviewAssignments.id,
@@ -141,16 +166,21 @@ async function ChairReviewsContent({
       reviewStatus: reviews.status,
 
       originalityScore: reviews.originalityScore,
+
       technicalQualityScore:
         reviews.technicalQualityScore,
+
       clarityScore: reviews.clarityScore,
 
       overallComments: reviews.overallComments,
+
       feedbackToAuthor: reviews.feedbackToAuthor,
+
       confidentialCommentsToChair:
         reviews.confidentialCommentsToChair,
 
       recommendation: reviews.recommendation,
+
       submittedAt: reviews.submittedAt,
     })
     .from(reviewAssignments)
@@ -176,10 +206,14 @@ async function ChairReviewsContent({
     )
     .orderBy(asc(reviewAssignments.slot));
 
-  // 4. Retrieve annotations only from
-  // assignments with submitted reviews.
+  // ----------------------------------------------
+  // 4. Load annotations for submitted Reviews.
+  // ----------------------------------------------
+
   const submittedAssignmentIds = assignmentRows
-    .filter((row) => row.reviewStatus === "SUBMITTED")
+    .filter(
+      (row) => row.reviewStatus === "SUBMITTED"
+    )
     .map((row) => row.assignmentId);
 
   const annotationRows =
@@ -187,10 +221,14 @@ async function ChairReviewsContent({
       ? await db
           .select({
             id: annotations.id,
+
             reviewAssignmentId:
               annotations.reviewAssignmentId,
+
             pageNumber: annotations.pageNumber,
+
             selectedText: annotations.selectedText,
+
             comment: annotations.comment,
           })
           .from(annotations)
@@ -200,28 +238,83 @@ async function ChairReviewsContent({
                 annotations.paperFileId,
                 paper.paperFileId
               ),
-              eq(annotations.scope, "REVIEW"),
+
+              eq(
+                annotations.scope,
+                "REVIEW"
+              ),
+
               inArray(
                 annotations.reviewAssignmentId,
                 submittedAssignmentIds
               )
             )
           )
-          .orderBy(asc(annotations.pageNumber))
+          .orderBy(
+            asc(annotations.pageNumber)
+          )
       : [];
+
+  // ----------------------------------------------
+  // 5. Count completed Reviews.
+  // ----------------------------------------------
 
   const submittedCount = assignmentRows.filter(
     (row) => row.reviewStatus === "SUBMITTED"
   ).length;
 
+  // ----------------------------------------------
+  // 6. Load an existing final Chair Decision.
+  // ----------------------------------------------
+
+  // Only Chair accounts reach this query.
+  // The decision may not exist yet.
+
+  const [existingDecision] = await db
+    .select({
+      decision: chairDecisions.decision,
+
+      feedbackToAuthor:
+        chairDecisions.feedbackToAuthor,
+
+      confidentialNotes:
+        chairDecisions.confidentialNotes,
+
+      decidedAt: chairDecisions.decidedAt,
+    })
+    .from(chairDecisions)
+    .where(
+      eq(
+        chairDecisions.submissionId,
+        paper.submissionId
+      )
+    )
+    .limit(1);
+
+  // ----------------------------------------------
+  // 7. Determine whether Chair can decide.
+  // ----------------------------------------------
+
   const readyForDecision =
     paper.status === "REVIEWS_COMPLETED" &&
     assignmentRows.length === 2 &&
-    submittedCount === 2;
+    assignmentRows.every(
+      (row) =>
+        row.assignmentStatus === "COMPLETED"
+    ) &&
+    submittedCount === 2 &&
+    !existingDecision;
+
+  // ----------------------------------------------
+  // 8. Render Chair Review Details.
+  // ----------------------------------------------
 
   return (
     <main className="min-h-screen bg-gray-50 px-4 py-8 text-gray-900">
       <div className="mx-auto max-w-5xl">
+
+        {/* Back navigation */}
+
         <Link
           href="/chair"
           className="text-sm text-blue-700 hover:underline"
@@ -232,6 +325,10 @@ async function ChairReviewsContent({
         <h1 className="mt-5 text-2xl font-bold">
           Chair — Review Details
         </h1>
+
+        {/* ---------------------------------- */}
+        {/* Paper overview */}
+        {/* ---------------------------------- */}
 
         <section className="mt-6 rounded-lg border bg-white p-6">
           <h2 className="text-xl font-semibold">
@@ -256,13 +353,29 @@ async function ChairReviewsContent({
           </div>
 
           <div className="mt-5 rounded-md border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
-            {readyForDecision
-              ? "Both reviews are submitted. This paper is ready for a Chair Decision."
-              : "This paper is not yet ready for a Chair Decision."}
+            {existingDecision
+              ? "A final Chair Decision has already been recorded."
+              : readyForDecision
+                ? "Both reviews are submitted. This paper is ready for a Chair Decision."
+                : "This paper is not yet ready for a Chair Decision."}
           </div>
+
+          {readyForDecision && (
+            <a
+              href="#chair-decision-form"
+              className="mt-4 inline-block text-sm font-medium text-blue-700 hover:underline"
+            >
+              Jump to Final Decision Form
+            </a>
+          )}
         </section>
 
+        {/* ---------------------------------- */}
+        {/* Reviewer details */}
+        {/* ---------------------------------- */}
+
         <div className="mt-8 space-y-6">
+
           {assignmentRows.length === 0 && (
             <p className="rounded-lg border bg-white p-6 text-gray-600">
               No reviewers have been assigned.
@@ -285,6 +398,9 @@ async function ChairReviewsContent({
                 key={assignment.assignmentId}
                 className="rounded-lg border bg-white p-6"
               >
+
+                {/* Reviewer header */}
+
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <h2 className="text-xl font-bold">
                     Reviewer {assignment.slot}
@@ -298,6 +414,7 @@ async function ChairReviewsContent({
                 </div>
 
                 {/* Chair-only reviewer identity */}
+
                 <div className="mt-3 space-y-1 text-sm text-gray-600">
                   <p>
                     <strong>Name:</strong>{" "}
@@ -317,7 +434,11 @@ async function ChairReviewsContent({
                   </p>
                 ) : (
                   <div className="mt-6 space-y-7">
+
+                    {/* ------------------------ */}
                     {/* Quality scores */}
+                    {/* ------------------------ */}
+
                     <div>
                       <h3 className="text-lg font-semibold">
                         Quality Scores
@@ -326,7 +447,9 @@ async function ChairReviewsContent({
                       <div className="mt-4 grid gap-4 md:grid-cols-3">
                         <ScoreDisplay
                           label="Originality"
-                          value={assignment.originalityScore}
+                          value={
+                            assignment.originalityScore
+                          }
                         />
 
                         <ScoreDisplay
@@ -338,19 +461,25 @@ async function ChairReviewsContent({
 
                         <ScoreDisplay
                           label="Clarity"
-                          value={assignment.clarityScore}
+                          value={
+                            assignment.clarityScore
+                          }
                         />
                       </div>
                     </div>
 
+                    {/* ------------------------ */}
                     {/* Recommendation */}
+                    {/* ------------------------ */}
+
                     <div>
                       <h3 className="text-lg font-semibold">
                         Reviewer Recommendation
                       </h3>
 
                       <p className="mt-2 inline-block rounded-md border bg-gray-50 px-4 py-2 font-semibold">
-                        {assignment.recommendation === "ACCEPT"
+                        {assignment.recommendation ===
+                        "ACCEPT"
                           ? "Recommend Accept"
                           : assignment.recommendation ===
                               "REJECT"
@@ -364,16 +493,25 @@ async function ChairReviewsContent({
                       </p>
                     </div>
 
+                    {/* ------------------------ */}
                     {/* Review comments */}
+                    {/* ------------------------ */}
+
                     <ReviewText
                       title="Overall Comments"
-                      content={assignment.overallComments}
+                      content={
+                        assignment.overallComments
+                      }
                     />
 
                     <ReviewText
                       title="Feedback to Author"
-                      content={assignment.feedbackToAuthor}
+                      content={
+                        assignment.feedbackToAuthor
+                      }
                     />
+
+                    {/* Confidential information */}
 
                     <div className="rounded-lg border border-gray-300 p-4">
                       <ReviewText
@@ -384,12 +522,16 @@ async function ChairReviewsContent({
                       />
 
                       <p className="mt-3 text-xs text-gray-600">
-                        Chair-only information. Do not
-                        release these comments to Authors.
+                        Chair-only information.
+                        Do not release these comments
+                        to Authors.
                       </p>
                     </div>
 
-                    {/* Reviewer annotations */}
+                    {/* ------------------------ */}
+                    {/* PDF highlights */}
+                    {/* ------------------------ */}
+
                     <div className="border-t pt-5">
                       <h3 className="text-lg font-semibold">
                         PDF Highlights and Comments (
@@ -408,8 +550,10 @@ async function ChairReviewsContent({
                                 key={annotation.id}
                                 className="rounded-md border border-yellow-200 bg-yellow-50 p-4"
                               >
+
                                 <p className="text-xs font-medium text-gray-600">
-                                  Page {annotation.pageNumber}
+                                  Page{" "}
+                                  {annotation.pageNumber}
                                 </p>
 
                                 <p className="mt-2 whitespace-pre-wrap text-sm">
@@ -434,6 +578,10 @@ async function ChairReviewsContent({
                       )}
                     </div>
 
+                    {/* ------------------------ */}
+                    {/* Submission timestamp */}
+                    {/* ------------------------ */}
+
                     {assignment.submittedAt && (
                       <p className="border-t pt-4 text-xs text-gray-500">
                         Submitted:{" "}
@@ -445,16 +593,50 @@ async function ChairReviewsContent({
                         )}
                       </p>
                     )}
+
                   </div>
                 )}
               </section>
             );
           })}
         </div>
+
+        {/* ---------------------------------- */}
+        {/* Final Chair Decision */}
+        {/* ---------------------------------- */}
+
+        <div className="mt-8">
+          <ChairDecisionForm
+            submissionId={paper.submissionId}
+            canDecide={readyForDecision}
+            existingDecision={
+              existingDecision
+                ? {
+                    decision:
+                      existingDecision.decision,
+
+                    feedbackToAuthor:
+                      existingDecision.feedbackToAuthor,
+
+                    confidentialNotes:
+                      existingDecision.confidentialNotes,
+
+                    decidedAt:
+                      existingDecision.decidedAt.toISOString(),
+                  }
+                : null
+            }
+          />
+        </div>
+
       </div>
     </main>
   );
 }
+
+// --------------------------------------------------
+// Page export with Suspense.
+// --------------------------------------------------
 
 export default function ChairReviewsPage({
   params,
