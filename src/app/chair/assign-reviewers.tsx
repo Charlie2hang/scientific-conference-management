@@ -61,7 +61,9 @@ const MAX_REVIEWERS = 20;
 function reviewerLabel(
   reviewer: ReviewerOption
 ): string {
-  return `${reviewer.name} (${reviewer.email})`;
+  return reviewer.name && reviewer.name !== reviewer.email
+    ? `${reviewer.name} (${reviewer.email})`
+    : reviewer.email;
 }
 
 // --------------------------------------------------
@@ -314,7 +316,7 @@ export default function AssignReviewers({
   // --------------------------------------------------
 
   return (
-    <section className="rounded-lg border border-blue-200 bg-blue-50 p-5 text-gray-900">
+    <section className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-gray-900 sm:p-5">
       {/* Heading */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -365,80 +367,18 @@ export default function AssignReviewers({
                   )
               );
 
-            // Using string options also makes
-            // shadcn/ui filter by name and email.
-            const optionLabels =
-              availableReviewers.map(reviewerLabel);
-
-            const currentLabel =
-              selectedReviewer
-                ? reviewerLabel(selectedReviewer)
-                : null;
+            const inputId = `reviewer-${submissionId}-${slot.key}`;
 
             return (
               <Card
                 key={slot.key}
                 className="gap-0 border-gray-200 bg-white py-0 shadow-none"
               >
-                <CardContent className="p-4">
-                  <div className="flex items-start gap-3">
-                    <div className="min-w-0 flex-1">
-                      <label className="mb-2 block text-sm font-semibold">
-                        Reviewer {index + 1}
-                      </label>
-
-                      <Combobox
-                        items={optionLabels}
-                        value={currentLabel}
-                        disabled={busy || assigned}
-                        onValueChange={(nextValue) => {
-                          const selected =
-                            availableReviewers.find(
-                              (reviewer) =>
-                                reviewerLabel(reviewer) ===
-                                nextValue
-                            );
-
-                          updateReviewer(
-                            slot.key,
-                            selected?.id ?? ""
-                          );
-                        }}
-                      >
-                        <ComboboxInput
-                          aria-label={`Search Reviewer ${index + 1}`}
-                          placeholder="Search name or email..."
-                          showClear
-                          className="w-full"
-                        />
-
-                        <ComboboxContent>
-                          <ComboboxEmpty>
-                            No available Reviewers found.
-                          </ComboboxEmpty>
-
-                          <ComboboxList>
-                            {(item) => (
-                              <ComboboxItem
-                                key={item}
-                                value={item}
-                              >
-                                {item}
-                              </ComboboxItem>
-                            )}
-                          </ComboboxList>
-                        </ComboboxContent>
-                      </Combobox>
-
-                      {selectedReviewer && (
-                        <p className="mt-2 text-xs text-gray-500">
-                          Selected:{" "}
-                          {selectedReviewer.email}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Remove row */}
+                <CardContent className="space-y-2 p-3 sm:p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor={inputId} className="text-sm font-semibold">
+                      Reviewer {index + 1}
+                    </label>
                     <Button
                       type="button"
                       variant="outline"
@@ -453,11 +393,49 @@ export default function AssignReviewers({
                       onClick={() =>
                         removeReviewerSlot(slot.key)
                       }
-                      className="mt-7 shrink-0 text-red-700 hover:bg-red-50 hover:text-red-800"
+                      className="shrink-0 text-red-700 hover:bg-red-50 hover:text-red-800"
                     >
                       <Trash2 className="size-4" />
                     </Button>
                   </div>
+
+                  <Combobox
+                    items={availableReviewers}
+                    value={selectedReviewer ?? null}
+                    itemToStringLabel={reviewerLabel}
+                    itemToStringValue={(reviewer) => reviewer.id}
+                    disabled={busy || assigned}
+                    onValueChange={(reviewer) => updateReviewer(slot.key, reviewer?.id ?? "")}
+                  >
+                    <ComboboxInput
+                      id={inputId}
+                      placeholder="Search name or email"
+                      showTrigger={false}
+                      showClear
+                      className="h-10 w-full"
+                    />
+                    <ComboboxContent className="min-w-0">
+                      <ComboboxEmpty>No available Reviewers found.</ComboboxEmpty>
+                      <ComboboxList>
+                        {(reviewer: ReviewerOption) => (
+                          <ComboboxItem key={reviewer.id} value={reviewer} className="py-2">
+                            <span className="min-w-0 wrap-anywhere">
+                              {reviewer.name && reviewer.name !== reviewer.email && (
+                                <span className="block font-medium">{reviewer.name}</span>
+                              )}
+                              <span className="block">{reviewer.email}</span>
+                            </span>
+                          </ComboboxItem>
+                        )}
+                      </ComboboxList>
+                    </ComboboxContent>
+                  </Combobox>
+
+                  {selectedReviewer && (
+                    <p className="wrap-anywhere text-xs text-gray-500">
+                      Selected: {selectedReviewer.email}
+                    </p>
+                  )}
                 </CardContent>
               </Card>
             );

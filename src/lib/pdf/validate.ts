@@ -71,12 +71,14 @@ export async function validatePdf(
       };
     }
 
-    // Step 4: Extract selectable text.
+    // Step 4: Count page text without the parser's generated page markers.
     const textResult = await parser.getText();
-    const extractedText = textResult.text.trim();
+    const selectableTextLength = textResult.pages.reduce(
+      (total, page) => total + page.text.trim().length,
+      0
+    );
 
-    // Initial heuristic: require at least 20 characters.
-    if (extractedText.length < 20) {
+    if (selectableTextLength < 20) {
       return {
         valid: false,
         reason: "PDF does not contain enough selectable text.",

@@ -121,7 +121,7 @@ async function ChairDashboardContent() {
   ).length;
 
   return (
-    <main className="min-h-screen bg-gray-50 px-6 py-10 text-gray-900">
+    <main className="min-h-screen bg-gray-50 px-4 py-10 text-gray-900 sm:px-6">
       <div className="mx-auto max-w-5xl space-y-8">
 
         {/* Chair profile */}
@@ -237,7 +237,7 @@ async function ChairDashboardContent() {
         </section>
 
         {/* Conference papers */}
-        <section className="rounded-xl border border-gray-200 bg-white p-8 shadow-sm">
+        <section className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm sm:p-8">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-2xl font-semibold">
               Conference Submissions
@@ -272,7 +272,7 @@ async function ChairDashboardContent() {
                 return (
                 <article
                   key={paper.id}
-                  className="rounded-lg border border-gray-200 p-6"
+                  className="rounded-lg border border-gray-200 p-3 sm:p-6"
                 >
                   {/* Paper heading */}
                   <div className="flex flex-wrap items-start justify-between gap-3">
