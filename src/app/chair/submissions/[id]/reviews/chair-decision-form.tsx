@@ -1,7 +1,14 @@
 
 "use client";
 
-import { useState, type FormEvent } from "react";
+import {
+  createContext,
+  useContext,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { useRouter } from "next/navigation";
 
 import { Button } from "@/components/ui/button";
@@ -35,14 +42,52 @@ type ChairDecisionFormProps = {
   submissionId: string;
   canDecide: boolean;
   existingDecision: ExistingDecision | null;
+  children: ReactNode;
 };
+
+const MAX_FEEDBACK_LENGTH = 6000;
+
+const OfficialFeedbackContext = createContext<{
+  draft: string;
+  applyDraft: (text: string) => void;
+} | null>(null);
+
+export function AddToOfficialFeedback({ feedback }: { feedback: string }) {
+  const editor = useContext(OfficialFeedbackContext);
+  if (!editor) return null;
+
+  const nextDraft = editor.draft ? `${editor.draft}\n\n${feedback}` : feedback;
+  const tooLong = nextDraft.length > MAX_FEEDBACK_LENGTH;
+
+  return (
+    <div className="mt-2">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={tooLong}
+        onClick={() => editor.applyDraft(nextDraft)}
+      >
+        Add to official feedback
+      </Button>
+      {tooLong && (
+        <p className="mt-1 text-xs text-gray-600">
+          Adding this comment would exceed 6,000 characters. Edit the official
+          feedback or copy a shorter excerpt.
+        </p>
+      )}
+    </div>
+  );
+}
 
 export default function ChairDecisionForm({
   submissionId,
   canDecide,
   existingDecision,
+  children,
 }: ChairDecisionFormProps) {
   const router = useRouter();
+  const feedbackInput = useRef<HTMLTextAreaElement>(null);
 
   const [decision, setDecision] =
     useState<FinalDecision>("ACCEPT");
@@ -61,16 +106,25 @@ export default function ChairDecisionForm({
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
+  function updateFeedback(text: string) {
+    setFeedbackToAuthor(text);
+    setConfirmed(false);
+    setError("");
+  }
+
+  function applyDraft(text: string) {
+    updateFeedback(text);
+    feedbackInput.current?.focus();
+  }
+
   // The API independently checks Chair permissions,
   // paper status, and all formal Reviews.
+  const canEdit = canDecide && !existingDecision && !submitted && !submitting;
   const canFinalize =
-    canDecide &&
-    !existingDecision &&
-    !submitted &&
-    !submitting &&
+    canEdit &&
     confirmed &&
     feedbackToAuthor.trim().length > 0 &&
-    feedbackToAuthor.length <= 6000 &&
+    feedbackToAuthor.length <= MAX_FEEDBACK_LENGTH &&
     confidentialNotes.length <= 6000;
 
   // Open the shadcn/ui confirmation dialog.
@@ -164,12 +218,7 @@ export default function ChairDecisionForm({
     }
   }
 
-  // ----------------------------------------------
-  // Existing final decision: read-only display.
-  // ----------------------------------------------
-
-  if (existingDecision) {
-    return (
+  const decisionPanel = existingDecision ? (
       <section className="rounded-lg border border-gray-200 bg-white p-6 text-gray-900">
         <h2 className="text-xl font-bold">
           Final Chair Decision
@@ -224,14 +273,7 @@ export default function ChairDecisionForm({
           </div>
         </div>
       </section>
-    );
-  }
-
-  // ----------------------------------------------
-  // Final Decision Form
-  // ----------------------------------------------
-
-  return (
+  ) : (
     <section className="rounded-lg border border-gray-200 bg-white p-6 text-gray-900">
       <h2 className="text-xl font-bold">
         Make Final Chair Decision
@@ -262,11 +304,7 @@ export default function ChairDecisionForm({
         className="mt-6 space-y-6"
       >
         <fieldset
-          disabled={
-            !canDecide ||
-            submitting ||
-            submitted
-          }
+          disabled={!canEdit}
           className="space-y-6"
         >
           {/* Final Decision */}
@@ -317,17 +355,12 @@ export default function ChairDecisionForm({
 
             <textarea
               id="chair-feedback-to-author"
+              ref={feedbackInput}
               required
               rows={5}
-              maxLength={6000}
+              maxLength={MAX_FEEDBACK_LENGTH}
               value={feedbackToAuthor}
-              onChange={(event) => {
-                setFeedbackToAuthor(
-                  event.target.value
-                );
-                setConfirmed(false);
-                setError("");
-              }}
+              onChange={(event) => updateFeedback(event.target.value)}
               placeholder="Write the official feedback to the Author..."
               className="mt-2 w-full rounded-md border border-gray-300 p-3 text-sm"
             />
@@ -480,5 +513,18 @@ export default function ChairDecisionForm({
         </AlertDialogContent>
       </AlertDialog>
     </section>
+  );
+
+  return (
+    <>
+      <OfficialFeedbackContext.Provider
+        value={canEdit ? { draft: feedbackToAuthor, applyDraft } : null}
+      >
+        <div className="mt-8 space-y-6">{children}</div>
+      </OfficialFeedbackContext.Provider>
+      <div className="mt-8" id="chair-decision-form">
+        {decisionPanel}
+      </div>
+    </>
   );
 }

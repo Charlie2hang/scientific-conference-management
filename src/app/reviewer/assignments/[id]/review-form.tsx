@@ -137,8 +137,10 @@ async function readResponse<T extends { error?: string }>(
 
 export default function ReviewForm({
   assignmentId,
+  onSubmitted,
 }: {
   assignmentId: string;
+  onSubmitted: () => void;
 }) {
   const router = useRouter();
   const apiUrl = `/api/reviewer/assignments/${assignmentId}/review`;
@@ -321,6 +323,7 @@ export default function ReviewForm({
       }
 
       setReviewStatus("SUBMITTED");
+      onSubmitted();
       setAssignmentStatus("COMPLETED");
       setCanEdit(false);
       setHasUnsavedChanges(false);
@@ -333,7 +336,7 @@ export default function ReviewForm({
         "Final Review submitted successfully. Your review and annotations are now locked and cannot be edited."
       );
 
-      // Refresh server-rendered assignment state and PDF reader permissions.
+      // The callback locks the PDF reader immediately; refresh page metadata.
       router.refresh();
     } catch (caught) {
       setError(
@@ -474,8 +477,8 @@ export default function ReviewForm({
               Feedback to Author
             </label>
             <p className="mt-1 text-xs text-gray-500">
-              Feedback intended for the author. It will not be visible until
-              the Chair explicitly releases it.
+              Write suggestions for the author without identifying yourself.
+              The Chair may select and edit these comments for the final decision.
             </p>
             <textarea
               id="feedback-to-author"

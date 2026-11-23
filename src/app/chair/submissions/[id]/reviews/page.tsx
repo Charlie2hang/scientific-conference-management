@@ -14,7 +14,7 @@ import { reviews } from "@/db/review-schema";
 import { annotations } from "@/db/annotation-schema";
 import { chairDecisions } from "@/db/chair-decision-schema";
 
-import ChairDecisionForm from "./chair-decision-form";
+import ChairDecisionForm, { AddToOfficialFeedback } from "./chair-decision-form";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -293,7 +293,21 @@ async function ChairReviewsContent({ params }: PageProps) {
         </section>
 
         {/* Each assigned reviewer has their own review card. */}
-        <div className="mt-8 space-y-6">
+        <ChairDecisionForm
+          key={paper.submissionId}
+          submissionId={paper.submissionId}
+          canDecide={readyForDecision}
+          existingDecision={
+            existingDecision
+              ? {
+                  decision: existingDecision.decision,
+                  feedbackToAuthor: existingDecision.feedbackToAuthor,
+                  confidentialNotes: existingDecision.confidentialNotes,
+                  decidedAt: existingDecision.decidedAt.toISOString(),
+                }
+              : null
+          }
+        >
           {assignmentRows.length === 0 && (
             <p className="rounded-lg border bg-white p-6 text-gray-600">
               No reviewers have been assigned.
@@ -380,10 +394,15 @@ async function ChairReviewsContent({ params }: PageProps) {
                       title="Overall Comments"
                       content={assignment.overallComments}
                     />
-                    <ReviewText
-                      title="Feedback to Author"
-                      content={assignment.feedbackToAuthor}
-                    />
+                    <div>
+                      <ReviewText
+                        title="Feedback to Author"
+                        content={assignment.feedbackToAuthor}
+                      />
+                      {readyForDecision && assignment.feedbackToAuthor && (
+                        <AddToOfficialFeedback feedback={assignment.feedbackToAuthor} />
+                      )}
+                    </div>
 
                     <div className="rounded-lg border border-gray-300 p-4">
                       <ReviewText
@@ -446,25 +465,7 @@ async function ChairReviewsContent({ params }: PageProps) {
               </section>
             );
           })}
-        </div>
-
-        {/* The existing decision component handles its own form. */}
-        <div className="mt-8" id="chair-decision-form">
-          <ChairDecisionForm
-            submissionId={paper.submissionId}
-            canDecide={readyForDecision}
-            existingDecision={
-              existingDecision
-                ? {
-                    decision: existingDecision.decision,
-                    feedbackToAuthor: existingDecision.feedbackToAuthor,
-                    confidentialNotes: existingDecision.confidentialNotes,
-                    decidedAt: existingDecision.decidedAt.toISOString(),
-                  }
-                : null
-            }
-          />
-        </div>
+        </ChairDecisionForm>
       </div>
     </main>
   );

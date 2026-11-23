@@ -7,12 +7,15 @@ import { db } from "@/db";
 import { annotations } from "@/db/annotation-schema";
 import type { PdfHighlightRect } from "@/db/annotation-schema";
 import { reviewAssignments } from "@/db/review-assignment-schema";
+import { reviews } from "@/db/review-schema";
 import { paperFiles } from "@/db/paper-file-schema";
 import { submissions } from "@/db/submission-schema";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
 };
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 type ReviewerAccess = {
   userId: string;
@@ -105,8 +108,11 @@ async function authorizeReviewer(
 
       paperFileId: paperFiles.id,
       pageCount: paperFiles.pageCount,
+      pdfVersion: paperFiles.version,
 
       paperStatus: submissions.status,
+      currentVersion: submissions.currentVersion,
+      reviewStatus: reviews.status,
     })
     .from(reviewAssignments)
     .innerJoin(
@@ -122,6 +128,10 @@ async function authorizeReviewer(
         paperFiles.submissionId,
         submissions.id
       )
+    )
+    .leftJoin(
+      reviews,
+      eq(reviews.reviewAssignmentId, reviewAssignments.id)
     )
     .where(
       and(
@@ -146,6 +156,8 @@ async function authorizeReviewer(
   // Editing requires an active review.
   const canEdit =
     assignment.paperStatus === "UNDER_REVIEW" &&
+    assignment.pdfVersion === assignment.currentVersion &&
+    assignment.reviewStatus !== "SUBMITTED" &&
     (
       assignment.assignmentStatus === "ASSIGNED" ||
       assignment.assignmentStatus === "IN_PROGRESS"
@@ -158,6 +170,64 @@ async function authorizeReviewer(
     pageCount: assignment.pageCount,
     canEdit,
   };
+}
+
+async function lockEditableAssignment(
+  tx: Transaction,
+  access: ReviewerAccess
+) {
+  // Share the submission/draft API's lock order: assignment, then paper.
+  // Keep these locks until the annotation write commits, so final submission
+  // either waits for this write or completes before we recheck editability.
+  const [assignment] = await tx
+    .select({ status: reviewAssignments.status })
+    .from(reviewAssignments)
+    .where(
+      and(
+        eq(reviewAssignments.id, access.assignmentId),
+        eq(reviewAssignments.reviewerId, access.userId),
+        eq(reviewAssignments.paperFileId, access.paperFileId)
+      )
+    )
+    .for("update");
+
+  if (!assignment) {
+    throw new ApiError(404, "Assignment not found.");
+  }
+
+  if (
+    assignment.status !== "ASSIGNED" &&
+    assignment.status !== "IN_PROGRESS"
+  ) {
+    throw new ApiError(409, "This review is no longer editable.");
+  }
+
+  const [paper] = await tx
+    .select({
+      paperStatus: submissions.status,
+      currentVersion: submissions.currentVersion,
+      pdfVersion: paperFiles.version,
+    })
+    .from(paperFiles)
+    .innerJoin(submissions, eq(paperFiles.submissionId, submissions.id))
+    .where(eq(paperFiles.id, access.paperFileId))
+    .for("update", { of: submissions });
+
+  // The assignment lock also serializes Review writes, including first save.
+  const [review] = await tx
+    .select({ status: reviews.status })
+    .from(reviews)
+    .where(eq(reviews.reviewAssignmentId, access.assignmentId))
+    .limit(1);
+
+  if (
+    !paper ||
+    paper.paperStatus !== "UNDER_REVIEW" ||
+    paper.pdfVersion !== paper.currentVersion ||
+    review?.status === "SUBMITTED"
+  ) {
+    throw new ApiError(409, "This review is no longer editable.");
+  }
 }
 
 // --------------------------------------------------
@@ -472,29 +542,35 @@ export async function POST(
     // Never accept the Reviewer ID,
     // PDF ID, scope, or Assignment ID
     // from the browser request body.
-    const [created] = await db
-      .insert(annotations)
-      .values({
-        paperFileId: access.paperFileId,
-        createdById: access.userId,
+    const created = await db.transaction(async (tx) => {
+      await lockEditableAssignment(tx, access);
 
-        scope: "REVIEW",
+      const [annotation] = await tx
+        .insert(annotations)
+        .values({
+          paperFileId: access.paperFileId,
+          createdById: access.userId,
 
-        reviewAssignmentId:
-          access.assignmentId,
+          scope: "REVIEW",
 
-        pageNumber: input.pageNumber,
-        selectedText: input.selectedText,
-        rects: input.rects,
-        comment: input.comment,
-      })
-      .returning({
-        id: annotations.id,
-        pageNumber: annotations.pageNumber,
-        selectedText: annotations.selectedText,
-        rects: annotations.rects,
-        comment: annotations.comment,
-      });
+          reviewAssignmentId:
+            access.assignmentId,
+
+          pageNumber: input.pageNumber,
+          selectedText: input.selectedText,
+          rects: input.rects,
+          comment: input.comment,
+        })
+        .returning({
+          id: annotations.id,
+          pageNumber: annotations.pageNumber,
+          selectedText: annotations.selectedText,
+          rects: annotations.rects,
+          comment: annotations.comment,
+        });
+
+      return annotation;
+    });
 
     return Response.json(
       { annotation: created },
@@ -575,39 +651,44 @@ export async function DELETE(
 
     // All ownership conditions must match
     // before the annotation can be deleted.
-    const deleted = await db
-      .delete(annotations)
-      .where(
-        and(
-          eq(
-            annotations.id,
-            data.annotationId
-          ),
+    const annotationId = data.annotationId;
+    const deleted = await db.transaction(async (tx) => {
+      await lockEditableAssignment(tx, access);
 
-          eq(
-            annotations.reviewAssignmentId,
-            access.assignmentId
-          ),
+      return tx
+        .delete(annotations)
+        .where(
+          and(
+            eq(
+              annotations.id,
+              annotationId
+            ),
 
-          eq(
-            annotations.paperFileId,
-            access.paperFileId
-          ),
+            eq(
+              annotations.reviewAssignmentId,
+              access.assignmentId
+            ),
 
-          eq(
-            annotations.createdById,
-            access.userId
-          ),
+            eq(
+              annotations.paperFileId,
+              access.paperFileId
+            ),
 
-          eq(
-            annotations.scope,
-            "REVIEW"
+            eq(
+              annotations.createdById,
+              access.userId
+            ),
+
+            eq(
+              annotations.scope,
+              "REVIEW"
+            )
           )
         )
-      )
-      .returning({
-        id: annotations.id,
-      });
+        .returning({
+          id: annotations.id,
+        });
+    });
 
     if (deleted.length === 0) {
       return Response.json(

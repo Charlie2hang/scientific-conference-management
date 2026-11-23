@@ -78,8 +78,10 @@ async function readApiResponse(
 
 export default function PdfViewer({
   assignmentId,
+  readOnly,
 }: {
   assignmentId: string;
+  readOnly: boolean;
 }) {
   // --------------------------------------------------
   // PDF viewer state
@@ -109,7 +111,9 @@ export default function PdfViewer({
   const [loadingAnnotations, setLoadingAnnotations] =
     useState(true);
 
-  const [canEdit, setCanEdit] = useState(false);
+  const [apiCanEdit, setCanEdit] = useState(false);
+  // A delayed annotation response must never unlock a submitted Review.
+  const canEdit = apiCanEdit && !readOnly;
 
   const [saving, setSaving] = useState(false);
 
@@ -343,6 +347,12 @@ export default function PdfViewer({
         }),
       });
 
+      if (response.status === 409) {
+        setCanEdit(false);
+        setSelection(null);
+        setCommentDraft("");
+      }
+
       const data = await readApiResponse(response);
 
       if (!data.annotation) {
@@ -396,6 +406,12 @@ export default function PdfViewer({
           annotationId: id,
         }),
       });
+
+      if (response.status === 409) {
+        setCanEdit(false);
+        setSelection(null);
+        setCommentDraft("");
+      }
 
       await readApiResponse(response);
 

@@ -12,7 +12,6 @@ import { paperFiles } from "@/db/paper-file-schema";
 import { submissions } from "@/db/submission-schema";
 
 import ReaderClient from "./reader-client";
-import ReviewForm from "./review-form";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -149,15 +148,11 @@ async function ReviewPaperContent({
           Jump to Review Form
         </a>
 
-        {/* PDF viewer and existing annotations */}
-        <div className="mt-6">
-          <ReaderClient assignmentId={assignment.id} />
-        </div>
-
-        {/* Review form reads edit permissions from API */}
-        <div className="mt-8">
-          <ReviewForm assignmentId={assignment.id} />
-        </div>
+        <ReaderClient
+          key={assignment.id}
+          assignmentId={assignment.id}
+          readOnly={readOnly}
+        />
       </div>
     </main>
   );
