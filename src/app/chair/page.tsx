@@ -35,12 +35,15 @@ async function ChairDashboardContent() {
     .select({
       id: submissions.id,
       title: submissions.title,
+      authorName: user.name,
+      authorEmail: user.email,
       abstract: submissions.abstract,
       keywords: submissions.keywords,
       status: submissions.status,
       currentVersion: submissions.currentVersion,
     })
     .from(submissions)
+    .innerJoin(user, eq(submissions.authorId, user.id))
     .where(ne(submissions.status, "DRAFT"))
     .orderBy(desc(submissions.createdAt));
 
@@ -287,6 +290,11 @@ async function ChairDashboardContent() {
 
                   {/* Paper information */}
                   <div className="mt-4 space-y-3 text-sm text-gray-700">
+                    <p className="wrap-anywhere">
+                      <strong>Submitted by:</strong>{" "}
+                      {paper.authorName} ({paper.authorEmail})
+                    </p>
+
                     <p>
                       <strong>Submission ID:</strong>{" "}
                       <span className="break-all">

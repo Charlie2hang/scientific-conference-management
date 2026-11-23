@@ -2,11 +2,9 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth-client";
 
 export default function LogoutButton() {
-  const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -19,16 +17,14 @@ export default function LogoutButton() {
 
       if (result.error) {
         setError(result.error.message || "Sign out failed.");
+      } else {
+        window.location.replace("/login");
         return;
       }
-
-      router.replace("/login");
-      router.refresh();
     } catch {
       setError("Could not sign out. Please try again.");
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   }
 
   return (

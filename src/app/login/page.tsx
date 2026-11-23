@@ -2,13 +2,10 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { authClient } from "@/lib/auth-client";
 
 export default function LoginPage() {
-  const router = useRouter();
-
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -27,16 +24,14 @@ export default function LoginPage() {
 
       if (result.error) {
         setError(result.error.message || "Login failed.");
+      } else {
+        window.location.replace("/home");
         return;
       }
-
-      router.push("/home");
-      router.refresh();
     } catch {
       setError("An unexpected error occurred.");
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   }
 
   return (
